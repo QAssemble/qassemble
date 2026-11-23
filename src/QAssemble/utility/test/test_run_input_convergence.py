@@ -84,6 +84,33 @@ def test_input_u_off_zero(monkeypatch, tmp_path, extra, expected):
     assert runner.control["run"]["u_off_zero"] is expected
 
 
+@pytest.mark.parametrize("extra,expected", [
+    ("", False),
+    ("'BWeissProjectFirst': True, 'MixingMethod': 'Linear',", True),
+    ("'BWeissProjectFirst': False,", False),
+    ("'BWeissProjectFirst': 'true', 'MixingMethod': 'linear',", True),
+    ("'BWeissProjectFirst': 'false',", False),
+])
+def test_input_bweiss_project_first(monkeypatch, tmp_path, extra, expected):
+    monkeypatch.chdir(tmp_path)
+    _write_minimal_input(tmp_path / "input.ini", extra)
+    runner = object.__new__(Run)
+    runner.ReadInput()
+    assert runner.control["run"]["BWeissProjectFirst"] is expected
+    assert runner.control["run"]["bweiss_project_first"] is expected
+
+
+@pytest.mark.parametrize("mixing", ["", "'MixingMethod': 'pulay',"])
+def test_input_bweiss_project_first_requires_linear_mixing(
+    monkeypatch, tmp_path, mixing
+):
+    monkeypatch.chdir(tmp_path)
+    _write_minimal_input(tmp_path / "input.ini", f"'BWeissProjectFirst': True, {mixing}")
+    with pytest.raises(ValueError, match="BWeissProjectFirst requires MixingMethod='linear'"):
+        object.__new__(Run).ReadInput()
+    assert not (tmp_path / "calc.h5").exists()
+
+
 @pytest.mark.parametrize(
     ("extra", "expected"),
     [

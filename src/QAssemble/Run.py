@@ -100,6 +100,10 @@ class Run:
         control["run"]["fn"] = ini.get("Prefix", "glob")
         control["run"]["method"] = ini.get("Method")
         control["run"]["mode"]   = ini.get("Mode", "FromScratch")
+        mixing_method = ini.get("MixingMethod", "pulay")
+        project_first = self._as_bool(ini.get("BWeissProjectFirst", False))
+        if project_first and str(mixing_method).lower() != "linear":
+            raise ValueError("BWeissProjectFirst requires MixingMethod='linear'")
 
         # if control["run"}]
         if os.path.exists(control["run"]["fn"] + ".h5"):
@@ -165,7 +169,7 @@ class Run:
         ######## Check the method ########
 
         control["run"]["mix"] = ini.get("Mix", 0.1)
-        control["run"]["MixingMethod"] = ini.get("MixingMethod", "pulay")
+        control["run"]["MixingMethod"] = mixing_method
         if "MinSCF" in ini:
             min_scf = int(ini["MinSCF"])
         elif str(control["run"]["MixingMethod"]).lower() == "pulay":
@@ -197,6 +201,8 @@ class Run:
         control["run"]["chi_equiv_average"] = control["run"]["ChiEquivAverage"]
         control["run"]["UOffZero"] = self._as_bool(ini.get("UOffZero", False))
         control["run"]["u_off_zero"] = control["run"]["UOffZero"]
+        control["run"]["BWeissProjectFirst"] = project_first
+        control["run"]["bweiss_project_first"] = project_first
         control["run"]["SigImpGuardMode"] = str(
             ini.get("SigImpGuardMode", "fallback_previous")
         ).lower()
