@@ -67,7 +67,7 @@ def _set_fermionic_bath(ctqmc, value):
     fweiss.crystal = ctqmc.crystal
     fweiss.projector = ctqmc.projector
     fweiss.dlr = ctqmc.dlr
-    fweiss.e = np.full((1, 1), -0.5)
+    fweiss.e = -0.5 * np.eye(value.shape[0])
     fweiss.eimp = object.__new__(EImp)
     fweiss.eimp.key = ctqmc.key
     fweiss.eimp.crystal = ctqmc.crystal
@@ -227,15 +227,134 @@ def test_hybridization_tail_guard_rejects_nondecaying_constant():
     ctqmc = object.__new__(CTQMC)
     ctqmc.key = "1"
     ctqmc.dlr = SimpleNamespace(MatsubaraFermionUniform=lambda: omega)
-    ctqmc.fweiss = SimpleNamespace(
-        h=(0.7 / iw + 0.2 / iw**2).reshape(1, 1, 1, -1)
-    )
+    bath = (0.7 / iw + 0.2 / iw**2).reshape(1, 1, 1, -1)
 
-    ctqmc._validate_hybridization_tail(iteration=1)
+    ctqmc._validate_hybridization_tail(1, bath)
 
-    ctqmc.fweiss.h = ctqmc.fweiss.h - 3.7
     with pytest.raises(RuntimeError, match="non-decaying high-frequency constant"):
-        ctqmc._validate_hybridization_tail(iteration=1)
+        ctqmc._validate_hybridization_tail(1, bath - 3.7)
+
+
+@pytest.fixture
+def hyb_guard_case(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    ctqmc = object.__new__(CTQMC)
+    ctqmc.key = "1"
+    ctqmc.crystal = SimpleNamespace(soc=False, ns=1)
+    # Both orbitals share the diagonal class. Positive off-diagonal Im is allowed.
+    equiv = np.array([[1, 2, 0], [2, 1, 0], [0, 0, 3]])
+    ctqmc.projector = SimpleNamespace(
+        fprojector={"1": np.zeros((3, 3, 1))}, equiv={"1": equiv},
+    )
+    omega = np.arange(1.0, 17.0, 2.0)
+    ctqmc.dlr = SimpleNamespace(
+        beta=10.0, cutoff=8.0, omega=omega, nu=np.r_[0.0, omega],
+        MatsubaraFermionUniform=lambda: omega,
+    )
+    ctqmc.bweiss = SimpleNamespace(
+        cf=None, vloc=SimpleNamespace(GetUijklComCTQMC=lambda key: np.zeros((6, 6, 6, 6))),
+    )
+    ctqmc.control = {}
+    ctqmc.ctqmc_dir = str(tmp_path)
+    ctqmc.hdf5file = tmp_path / "test.h5"
+    ctqmc.group = "test"
+    coefficients = np.array([0, -1, 0.25, -0.5])
+    raw = coefficients[equiv, None] * 1j / omega
+    _set_fermionic_bath(ctqmc, raw.copy())
+    return ctqmc, raw
+
+
+def _assert_guard_input(ctqmc, iteration, expected, *, status, broken="", source=""):
+    with open(f"impurity_{iteration}_1/hyb.json") as stream:
+        payload = json.load(stream)
+    equiv = ctqmc.projector.equiv["1"]
+    assert payload.keys() == {"1", "2", "3"}
+    for label, channel in payload.items():
+        values = np.asarray(channel["real"]) + 1j * np.asarray(channel["imag"])
+        for expected_channel in expected[equiv == int(label)]:
+            np.testing.assert_array_equal(values, expected_channel)
+    with h5py.File(ctqmc.hdf5file, "r") as handle:
+        np.testing.assert_array_equal(
+            handle[f"test/FWeiss/hyb_input.{iteration}.1"][()], expected[:, :, None, :]
+        )
+        attrs = handle[f"test/HybGuard/1/metrics.{iteration}"].attrs
+        assert attrs["status"] == status
+        assert attrs["broken"] == broken
+        assert attrs["fallback_source"] == source
+
+
+def test_hyb_guard_accepts_and_records_solver_input(hyb_guard_case):
+    ctqmc, raw = hyb_guard_case
+    ctqmc.fweiss.h[0, 2, :] = 7.0  # A class absent from the solver matrix.
+    ctqmc.PreProcessing(1)
+    _assert_guard_input(ctqmc, 1, raw, status="accepted")
+
+
+@pytest.mark.parametrize("history", ["h5", "legacy", "invalid_h5"])
+def test_hyb_guard_replaces_the_entire_class_from_previous_input(hyb_guard_case, history):
+    ctqmc, raw = hyb_guard_case
+    ctqmc.PreProcessing(1)
+    if history == "legacy":
+        with h5py.File(ctqmc.hdf5file, "a") as handle:
+            del handle["test/FWeiss/hyb_input.1.1"]
+    elif history == "invalid_h5":
+        with h5py.File(ctqmc.hdf5file, "a") as handle:
+            handle["test/FWeiss/hyb_input.1.1"][0, 0, 0, 0] = 1j
+    else:
+        os.remove("impurity_1_1/hyb.json")
+
+    ctqmc.fweiss.h = 2 * raw
+    ctqmc.fweiss.h[0, 0, -1] = 0.01j
+    ctqmc.fweiss.h[1, 0, -1] = np.nan
+    ctqmc.PreProcessing(2)
+    equiv = ctqmc.projector.equiv["1"]
+    expected = 2 * raw
+    expected[(equiv == 1) | (equiv == 2)] = raw[(equiv == 1) | (equiv == 2)]
+    source = "hyb_input" if history == "h5" else "hyb.json"
+    _assert_guard_input(ctqmc, 2, expected, status="fallback", broken="1/0,2/0", source=source)
+
+
+@pytest.mark.parametrize("history", ["missing", "wrong_beta"])
+def test_hyb_guard_requires_valid_previous_input_after_first_iteration(hyb_guard_case, history):
+    ctqmc, raw = hyb_guard_case
+    if history == "wrong_beta":
+        os.makedirs("impurity_1_1")
+        payload = ctqmc.fweiss._as_hyb_dict(ctqmc.key)
+        payload["1"]["beta"] *= 2
+        with open("impurity_1_1/hyb.json", "w") as stream:
+            json.dump(payload, stream)
+    ctqmc.fweiss.h = -raw
+    with pytest.raises(RuntimeError, match="no valid previous solver hybridization"):
+        ctqmc.PreProcessing(2)
+    assert not os.path.exists("impurity_2_1/hyb.json")
+    with h5py.File(ctqmc.hdf5file, "r") as handle:
+        assert "test/FWeiss/hyb_input.2.1" not in handle
+        assert handle["test/HybGuard/1/metrics.2"].attrs["status"] == "failed"
+
+
+def test_hyb_guard_rejects_zero_diagonal_bath_after_first_iteration_fallback(hyb_guard_case):
+    ctqmc, raw = hyb_guard_case
+    ctqmc.fweiss.h = -raw
+    with pytest.raises(RuntimeError, match="all diagonal hybridization channels are zero"):
+        ctqmc.PreProcessing(1)
+    assert not os.path.exists("impurity_1_1/params.json")
+    with h5py.File(ctqmc.hdf5file, "r") as handle:
+        assert "test/FWeiss/hyb_input.1.1" not in handle
+        attrs = handle["test/HybGuard/1/metrics.1"].attrs
+        assert attrs["status"] == "failed"
+        assert attrs["fallback_source"] == "zero"
+
+
+def test_hyb_guard_can_reuse_zero_class_when_other_diagonal_bath_is_live(hyb_guard_case):
+    ctqmc, raw = hyb_guard_case
+    broken_class = ctqmc.projector.equiv["1"] == 1
+    ctqmc.fweiss.h[broken_class] *= -1
+    expected = raw.copy()
+    expected[broken_class] = 0
+    ctqmc.PreProcessing(1)
+    _assert_guard_input(ctqmc, 1, expected, status="fallback", broken="1/0", source="zero")
+    ctqmc.PreProcessing(2)
+    _assert_guard_input(ctqmc, 2, expected, status="fallback", broken="1/0", source="hyb_input")
 
 
 def test_run_ctqmc_propagates_solver_exit_code(monkeypatch, tmp_path):

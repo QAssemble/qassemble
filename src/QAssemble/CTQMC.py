@@ -363,9 +363,106 @@ class CTQMC(object):
                 elif isinstance(value, str):
                     group.attrs[name] = value
 
-    def _validate_hybridization_tail(self, iteration):
+    @staticmethod
+    def _broken_hyb_classes(hyb, equiv, im_tol):
+        broken = []
+        for label in np.unique(equiv[equiv > 0]):
+            members = equiv == label
+            diagonal = np.flatnonzero(np.diag(members))
+            finite = np.isfinite(hyb[members]).all(axis=(0, 2))
+            positive = (hyb[diagonal, diagonal].imag > im_tol).any(axis=(0, 2))
+            broken.extend((int(label), int(spin)) for spin in np.flatnonzero(~finite | positive))
+        return broken
+
+    def _previous_hyb_input(self, iteration, equiv, shape, im_tol):
+        key = self.key
+        if self.hdf5file is not None and self.group is not None and os.path.exists(self.hdf5file):
+            path = f"{self.group}/FWeiss/hyb_input.{iteration - 1}.{key}"
+            try:
+                with h5py.File(self.hdf5file, "r") as handle:
+                    dataset = handle.get(path)
+                    if (isinstance(dataset, h5py.Dataset) and dataset.shape == shape
+                            and dataset.attrs.get("beta") == self.dlr.beta
+                            and np.array_equal(dataset.attrs.get("equiv"), equiv)):
+                        previous = np.asarray(dataset[()], dtype=np.complex128)
+                        if not self._broken_hyb_classes(previous, equiv, im_tol):
+                            return previous, "hyb_input"
+            except (OSError, TypeError, ValueError):
+                pass
+
+        path = os.path.join(self.ctqmc_dir, f"impurity_{iteration - 1}_{key}", "hyb.json")
+        try:
+            with open(path) as stream:
+                payload = json.load(stream)
+            labels = {str(label) for label in np.unique(equiv[equiv > 0])}
+            if not isinstance(payload, dict) or payload.keys() != labels:
+                return None, ""
+            for channel in payload.values():
+                if (float(channel["beta"]) != self.dlr.beta
+                        or np.shape(channel["real"]) != (shape[-1],)
+                        or np.shape(channel["imag"]) != (shape[-1],)):
+                    return None, ""
+            with np.errstate(invalid="ignore", over="ignore"):
+                previous = self._dynamic_dict_to_array(equiv, self._read_ctqmc_function_dict(payload))
+            if not self._broken_hyb_classes(previous, equiv, im_tol):
+                return previous, "hyb.json"
+        except (OSError, KeyError, TypeError, ValueError, OverflowError):
+            pass
+        return None, ""
+
+    def _guard_hybridization(self, iteration, equiv):
+        key = self.key
+        im_tol = self._control_float("SigImpGuardImTol", "sigimp_guard_im_tol", default=1.0e-10)
+        raw = self.fweiss._as_dynamic_spin_matrix(self.fweiss.h)
+        nfreq = len(self.dlr.MatsubaraFermionUniform())
+        shape = (*equiv.shape, self.crystal.ns, nfreq)
+        if raw.shape != shape:
+            raise ValueError(f"Hybridization shape mismatch for key={key}: {raw.shape} != {shape}")
+
+        with np.errstate(invalid="ignore", over="ignore"):
+            payload = self.fweiss._as_hyb_dict(key)
+            accepted = self._dynamic_dict_to_array(equiv, self._read_ctqmc_function_dict(payload))
+        broken = sorted(set(self._broken_hyb_classes(raw, equiv, im_tol)
+                            + self._broken_hyb_classes(accepted, equiv, im_tol)))
+        status, source, error = "accepted", "", ""
+        if broken:
+            status = "fallback"
+            if iteration == 1:
+                previous, source = np.zeros_like(accepted), "zero"
+            else:
+                previous, source = self._previous_hyb_input(iteration, equiv, shape, im_tol)
+            if previous is None:
+                error = "no valid previous solver hybridization"
+            else:
+                for label, spin in broken:
+                    members = equiv == label
+                    values = previous[members, spin, :][0]
+                    accepted[members, spin, :] = values
+                    payload[str(label)]["real"] = values.real.tolist()
+                    payload[str(label)]["imag"] = values.imag.tolist()
+                diagonal = np.arange(equiv.shape[0])
+                if not np.any(accepted[diagonal, diagonal]):
+                    error = "all diagonal hybridization channels are zero after fallback"
+            if error:
+                status = "failed"
+            logger.warning(
+                "[hyb-guard] key=%s iter=%s classes=%s source=%s %s",
+                key, iteration, broken, source or "none", error or "replaced",
+            )
+
+        if self.hdf5file is not None and self.group is not None:
+            with h5py.File(self.hdf5file, "a") as handle:
+                group = IO.Group(handle, self.group, "HybGuard", key, f"metrics.{iteration}")
+                group.attrs.update(
+                    status=status, broken=",".join(f"{label}/{spin}" for label, spin in broken),
+                    fallback_source=source,
+                )
+        if error:
+            raise RuntimeError(f"Hybridization guard for key={key}, iter={iteration}: {error}.")
+        return payload, accepted
+
+    def _validate_hybridization_tail(self, iteration, hyb):
         omega = np.asarray(self.dlr.MatsubaraFermionUniform(), dtype=float)
-        hyb = np.asarray(self.fweiss.h, dtype=np.complex128)
         if hyb.shape[-1] != omega.size:
             raise ValueError(
                 "Hybridization/frequency size mismatch: "
@@ -416,11 +513,12 @@ class CTQMC(object):
             # ctqmc_mu = float(np.real(self.fweiss.mu))
 
             ###########################
-            self._validate_hybridization_tail(iter)
+            hyb_payload, hyb_input = self._guard_hybridization(iter, equiv)
+            self._validate_hybridization_tail(iter, hyb_input)
 
             logger.info('*** write hyb.json file ***')
 
-            self.fweiss._write_json_pair('hyb', iter, key, self.fweiss._as_hyb_dict(key))
+            self.fweiss._write_json_pair('hyb', iter, key, hyb_payload)
 
             ###########################
             ### Write dyn.json file ###
@@ -518,6 +616,8 @@ class CTQMC(object):
                         with h5py.File(self.hdf5file, "a") as handle:
                             group = IO.Group(handle, self.group, "FWeiss")
                             IO.CreateDataset(group, f"eimp_solver.{iter}.{key}", level)
+                            dataset = IO.CreateDataset(group, f"hyb_input.{iter}.{key}", hyb_input)
+                            dataset.attrs.update(beta=self.dlr.beta, equiv=equiv)
                 elif self.crystal.ns == 2:
                     logger.error("Nspin is not 1")
                     sys.exit()

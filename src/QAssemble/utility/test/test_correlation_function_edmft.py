@@ -568,8 +568,8 @@ def test_gwedmft_bare_fermionic_bath_has_no_constant_hybridization_tail():
     )
     assert abs(coeff[0]) < 1e-4
     ctqmc = object.__new__(CTQMC)
-    ctqmc.key, ctqmc.dlr, ctqmc.fweiss = '1', dlr, fweiss
-    ctqmc._validate_hybridization_tail(iteration=1)
+    ctqmc.key, ctqmc.dlr = '1', dlr
+    ctqmc._validate_hybridization_tail(iteration=1, hyb=fweiss.h)
 
 
 def test_eimp_static_moment_subtracts_impurity_hartree_and_fock_dc():
@@ -1313,8 +1313,8 @@ def test_gwedmft_hf_ledger_with_dc_seed_has_no_constant_hybridization_tail():
     fweiss = FWeiss(crystal, dlr, projector, "1", eimp=eimp, hyb=hyb, mu=mu)
     np.testing.assert_allclose(eimp.e, center - mu, atol=1e-12)
     ctqmc = object.__new__(CTQMC)
-    ctqmc.key, ctqmc.dlr, ctqmc.fweiss = "1", dlr, fweiss
-    ctqmc._validate_hybridization_tail(iteration=1)
+    ctqmc.key, ctqmc.dlr = "1", dlr
+    ctqmc._validate_hybridization_tail(iteration=1, hyb=fweiss.h)
     coeff = Fourier.FermionTailCoefficients(
         dlr.MatsubaraFermionUniform(), fweiss.h.ravel(),
         tail_points=min(24, len(dlr.MatsubaraFermionUniform())),
