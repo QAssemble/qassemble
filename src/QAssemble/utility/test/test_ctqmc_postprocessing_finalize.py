@@ -8,6 +8,7 @@ import pytest
 
 from QAssemble.BLocDyn import BWeiss
 from QAssemble.CTQMC import CTQMC
+from QAssemble.FLocDyn import FWeiss
 from QAssemble.FLocStc import EImp
 from QAssemble.utility.DLR import DLR
 
@@ -62,6 +63,24 @@ def test_ctqmc_keeps_run_control_for_impurity_objects(monkeypatch, tmp_path):
     assert os.getcwd() == str(tmp_path / "ctqmc")
 
 
+def _set_fermionic_bath(ctqmc, value):
+    fweiss = object.__new__(FWeiss)
+    fweiss.key = ctqmc.key
+    fweiss.crystal = ctqmc.crystal
+    fweiss.projector = ctqmc.projector
+    fweiss.dlr = ctqmc.dlr
+    fweiss.e = np.zeros((1, 1, 1))
+    fweiss.eimp = SimpleNamespace(ToCTQMC=lambda key, Eimp: (np.zeros((2, 2)), 0.5))
+    fweiss.h = value
+    ctqmc.fweiss = fweiss
+
+
+def _assert_hyb_json(path, raw):
+    with path.open() as stream:
+        channel = json.load(stream)["1"]
+    np.testing.assert_array_equal(np.asarray(channel["real"]) + 1j * np.asarray(channel["imag"]), raw)
+
+
 @pytest.mark.parametrize("static_fit", [False, True])
 @pytest.mark.parametrize("node_max", [4.0, 22.0])
 @pytest.mark.parametrize("cutoffs", [
@@ -88,18 +107,8 @@ def test_preprocessing_mixes_inputs_before_writing_json(
         MatsubaraFermionUniform=lambda: np.asarray([1.0, 3.0, 5.0, 7.0]),
         MatsubaraBosonUniform=lambda: np.asarray([0.0, 2.0]),
     )
-    ctqmc.fweiss = SimpleNamespace(
-        e=np.zeros((2, 2, 1)),
-        h=np.zeros((1, 1, 1, 4), dtype=np.complex128),
-        eimp=SimpleNamespace(ToCTQMC=lambda key, Eimp: (np.zeros((2, 2)), 0.5)),
-        Mixing=lambda iter=None, control=None: events.append(
-            ("fweiss_mix", iter, control)
-        ),
-        _write_json_pair=lambda stem, iter, key, payload: events.append(
-            ("write", stem, iter, key)
-        ),
-        _as_hyb_dict=lambda key: {},
-    )
+    raw_hyb = -1j / ctqmc.dlr.MatsubaraFermionUniform()
+    _set_fermionic_bath(ctqmc, raw_hyb[None, None, :])
     ctqmc.bweiss = SimpleNamespace(
         cf=np.asarray([1.0]),
         static_fit=static_fit,
@@ -116,7 +125,7 @@ def test_preprocessing_mixes_inputs_before_writing_json(
     ctqmc.ctqmc_dir = str(tmp_path)
 
     ctqmc.PreProcessing(iter=2)
-    import json
+    _assert_hyb_json(tmp_path / "impurity_2_1" / "hyb.json", raw_hyb)
     with open(tmp_path / "impurity_2_1" / "params.json") as stream:
         partition = json.load(stream)["partition"]
     if cutoffs:
@@ -132,11 +141,7 @@ def test_preprocessing_mixes_inputs_before_writing_json(
     if node_max == 4.0:
         assert partition["susceptibility tail"] == 2*ctqmc.dlr.cutoff
 
-    # Both inputs are mixed strictly before their json files are written, and
-    # each Mixing receives the run control (hyb additionally the iteration).
     assert events == [
-        ("fweiss_mix", 2, control),
-        ("write", "hyb", 2, "1"),
         ("bweiss_mix", control),
         ("bweiss_save", "bweiss"),
         ("write", "dyn", 2, "1"),
@@ -185,18 +190,8 @@ def test_preprocessing_static_bath_skips_bweiss_mixing(monkeypatch, tmp_path):
         MatsubaraFermionUniform=lambda: np.asarray([1.0, 3.0, 5.0, 7.0]),
         MatsubaraBosonUniform=lambda: np.asarray([0.0, 2.0]),
     )
-    ctqmc.fweiss = SimpleNamespace(
-        e=np.zeros((2, 2, 1)),
-        h=np.zeros((1, 1, 1, 4), dtype=np.complex128),
-        eimp=SimpleNamespace(ToCTQMC=lambda key, Eimp: (np.zeros((2, 2)), 0.5)),
-        Mixing=lambda iter=None, control=None: events.append(
-            ("fweiss_mix", iter, control)
-        ),
-        _write_json_pair=lambda stem, iter, key, payload: events.append(
-            ("write", stem, iter, key)
-        ),
-        _as_hyb_dict=lambda key: {},
-    )
+    raw_hyb = -1j / ctqmc.dlr.MatsubaraFermionUniform()
+    _set_fermionic_bath(ctqmc, raw_hyb[None, None, :])
     ctqmc.bweiss = SimpleNamespace(
         cf=None,
         vloc=SimpleNamespace(GetUijklComCTQMC=lambda key: np.zeros((1, 1, 1, 1))),
@@ -212,10 +207,8 @@ def test_preprocessing_static_bath_skips_bweiss_mixing(monkeypatch, tmp_path):
 
     ctqmc.PreProcessing(iter=1)
 
-    assert events == [
-        ("fweiss_mix", 1, control),
-        ("write", "hyb", 1, "1"),
-    ]
+    _assert_hyb_json(tmp_path / "impurity_1_1" / "hyb.json", raw_hyb)
+    assert events == []
 
 
 @pytest.mark.parametrize("method,iteration,use_dyn,has_previous,bweiss_prepared", [

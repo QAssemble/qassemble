@@ -68,9 +68,9 @@ def test_last_complete_iteration_requires_bath_ledger(tmp_path, missing):
     assert IO.LastCompleteIteration(path, "gwedmft", ["a", "b"], 2) == 1
 
 
-def _mix(path, component, iteration, value):
+def _mix(path, component, iteration, value, key="global"):
     return IO.MixComponent(
-        str(path), "gwedmft", "global", component, np.asarray(value),
+        str(path), "gwedmft", key, component, np.asarray(value),
         iter=iteration, mix=0.5, method="pulay", npulay=3, mixer=Mixing(),
     )
 
@@ -112,9 +112,14 @@ def test_align_mixing_rewinds_torn_component_and_next_iteration_mixes(tmp_path):
         expected = handle["gwedmft/Mixing/global/sigf/last.2"][()].copy()
     _mix(path, "sigf", 3, [2.0, 0.0])
 
+    hyb_history = _mix(path, "hyb", 3, [4.0, 0.0], key="a")
     actions = IO.AlignMixingHistory(path, "gwedmft", ["a"], 2)
     assert actions["global/sigf"] == "rewound"
+    assert "a/hyb" not in actions
     with h5py.File(path, "r") as handle:
+        hyb = handle["gwedmft/Mixing/a/hyb"]
+        assert int(hyb.attrs["last_iter"]) == 3
+        np.testing.assert_array_equal(hyb["last"][()], hyb_history)
         component = handle["gwedmft/Mixing/global/sigf"]
         np.testing.assert_array_equal(component["last"][()], expected)
         assert "last.3" not in component

@@ -460,8 +460,6 @@ class CTQMC(object):
             # ctqmc_mu = float(np.real(self.fweiss.mu))
 
             ###########################
-            logger.info('*** mix hybridization input ***')
-            self.fweiss.Mixing(iter=iter, control=self.control)
             self._validate_hybridization_tail(iter)
 
             logger.info('*** write hyb.json file ***')

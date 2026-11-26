@@ -9,7 +9,7 @@ from QAssemble.BLatStc import BLatStc
 from QAssemble.BLocDyn import BWeiss, PImp
 from QAssemble.FLatDyn import FLatDyn, G, SigGWC
 from QAssemble.FLatStc import FLatStc, H, SigF, SigH
-from QAssemble.FLocDyn import FWeiss, GLoc, SigCImp
+from QAssemble.FLocDyn import GLoc, SigCImp
 from QAssemble.FLocStc import SigFImp, SigHImp
 
 
@@ -340,43 +340,6 @@ def test_pimp_mixing_does_not_reproject_or_overwrite_last(
     with h5py.File(path, "r") as handle:
         np.testing.assert_allclose(handle["calc/Mixing/1/pimp/last"][()], [4.0])
         assert handle["calc/Mixing/1/pimp"].attrs["method"] == mixing_method
-
-
-def test_fweiss_mixing_mixes_hyb_and_recomputes_h(monkeypatch, tmp_path):
-    path = tmp_path / "mix.h5"
-    obj = object.__new__(FWeiss)
-    _seed_common(obj, path)
-    obj.hyb = np.asarray([0.0], dtype=np.complex128)
-    obj.h = None
-
-    projection_calls = []
-
-    def fake_causal_projection(self, value, *, grid="dlr", **kwargs):
-        projection_calls.append((grid, kwargs))
-        return np.asfortranarray(np.asarray(value, dtype=np.complex128) + 1.0)
-
-    def fake_cal(self):
-        self.h = np.asarray(self.hyb, dtype=np.complex128) + 100.0
-
-    monkeypatch.setattr(FWeiss, "CausalProjection", fake_causal_projection)
-    monkeypatch.setattr(FWeiss, "Cal", fake_cal)
-
-    assert obj.Mixing(iter=1, control=obj.control) is None
-    # The first iteration passes through; Cal rebuilds the uniform bath.
-    np.testing.assert_allclose(obj.hyb, [0.0])
-    np.testing.assert_allclose(obj.h, [100.0])
-    with h5py.File(path, "r") as handle:
-        np.testing.assert_allclose(handle["calc/Mixing/1/hyb/last"][()], [0.0])
-
-    obj.hyb = np.asarray([8.0], dtype=np.complex128)
-    assert obj.Mixing(iter=2, control=obj.control) is None
-
-    # The stored bath and the consumed bath both equal 0.5*8 + 0.5*0.
-    np.testing.assert_allclose(obj.hyb, [4.0])
-    np.testing.assert_allclose(obj.h, [104.0])
-    assert projection_calls == []
-    with h5py.File(path, "r") as handle:
-        np.testing.assert_allclose(handle["calc/Mixing/1/hyb/last"][()], [4.0])
 
 
 def test_bweiss_mixing_mixes_reprojects_and_rebuilds_derived(monkeypatch, tmp_path):

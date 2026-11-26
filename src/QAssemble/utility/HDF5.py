@@ -114,7 +114,7 @@ class IO:
         components = {
             "global": ("sigh", "sigf", "siggwc", "pol"),
             **{str(key): (
-                "sigfdc", "siggwcdc", "pdc", "hyb", "bweiss",
+                "sigfdc", "siggwcdc", "pdc", "bweiss",
                 "sighimp", "sigfimp", "sigimp", "pimp",
             ) for key in keys},
         }

@@ -1414,18 +1414,3 @@ class FWeiss(FLocDyn):
         self.h = self.UniformGrid(self.h_dlr)
 
         return None
-
-    def Mixing(self, iter : int, control : dict) -> None:
-        """Mix the hybridization and rebuild the uniform bath for hyb.json."""
-        self.hyb = super().Mixing(
-            iter=iter,
-            mix=float(control["mix"]),
-            component="hyb",
-            value=self.hyb,
-            method=control["mixing_method"],
-            npulay=int(control["npulay"]),
-            key=self.key,
-        )
-        self.Cal()
-
-        return None
