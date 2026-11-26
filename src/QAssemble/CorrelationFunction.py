@@ -1185,6 +1185,7 @@ class CorrelationFunction(object):
                     iteration=iteration,
                 )()
 
+                dc_f_raw = hf_loc_result.sigf.floc.copy()
                 hf_loc_result.sigf.floc = hf_loc_result.sigf.Mixing(
                     iter=iteration,
                     mix=mix,
@@ -1293,20 +1294,19 @@ class CorrelationFunction(object):
                     bath_h, bath_f, bath_c = dc_h.hloc, dc_f, dc_c
                     bath_dc_f = dc_f
 
-                eimp = EImp(
+                eimp_args = dict(
                     crystal=self.crystal,
                     projector=projector,
                     key=key,
                     hamtb=self.niham.k,
                     sigh=bath_sigh,
                     sigf=bath_sigf,
-                    hloc=bath_h,
-                    floc=bath_dc_f,
                     mu=green.mu,
                     hdf5file=hdf5file,
                     group=group,
                     iteration=iteration,
                 )
+                eimp = EImp(**eimp_args, hloc=bath_h, floc=bath_dc_f)
                 eimp.Save("eimp")
 
                 hyb = Hyb(
@@ -1324,12 +1324,14 @@ class CorrelationFunction(object):
                     iteration=iteration,
                 )
                 hyb.Save("hyb")
+                # Full's default eimp2=1 uses the current, unmixed local DC.
+                eimp_solver = EImp(**eimp_args, hloc=dc_h.hloc, floc=dc_f_raw)
                 fweiss = FWeiss(
                     crystal=self.crystal,
                     dlr=self.dlr,
                     projector=projector,
                     key=key,
-                    eimp=eimp,
+                    eimp=eimp_solver,
                     hyb=hyb,
                     mu=green.mu,
                     hdf5file=hdf5file,

@@ -986,7 +986,9 @@ def test_gwedmft_composes_gw_dc_and_impurity_without_quantity_dicts(monkeypatch,
     assert hyb.kwargs["sigc"] is gw_dc.siggwc.f
     fweiss = stack.cf_mod.FWeiss.instances[0]
     assert hyb.kwargs["eimp"] is eimp.e
-    assert fweiss.kwargs["eimp"] is eimp and fweiss.kwargs["hyb"] is hyb
+    solver = stack.cf_mod.EImp.instances[1]
+    assert fweiss.kwargs["eimp"] is solver and fweiss.kwargs["hyb"] is hyb
+    assert solver.saved == []
     assert fweiss.kwargs["mu"] == pre.mu
     assert stack.ImpurityAction.instances[0].kwargs["fweiss"] is fweiss
     assert stack.ImpurityAction.instances[0].kwargs["bweiss_prepared"] is True
@@ -1094,7 +1096,7 @@ def test_gwedmft_builds_bosonic_weiss_from_previous_impurity_polarization(monkey
     assert second_hyb.kwargs["green"] is stack.GLoc.instances[1].f
     for component, expected in (("sigh", 102.0), ("sigf", 103.0), ("sigc", 104.0)):
         np.testing.assert_allclose(second_hyb.kwargs[component], expected)
-    second_eimp = stack.cf_mod.EImp.instances[1]
+    second_eimp = stack.cf_mod.EImp.instances[2]
     for component, expected in (("sigh", 110.0), ("sigf", 120.0), ("hloc", 102.0), ("floc", 5.0)):
         np.testing.assert_allclose(second_eimp.kwargs[component], expected)
     assert second_eimp.kwargs["mu"] == stack.G.instances[2].mu
@@ -1120,6 +1122,41 @@ def test_gwedmft_builds_bosonic_weiss_from_previous_impurity_polarization(monkey
     assert conv.seed_prev_calls[1][1] is stack.W.instances[1].kf
     assert all(kind == "array" for _, _, kind in conv.seed_prev_calls)
 
+def test_gwedmft_uses_current_unmixed_dc_only_for_solver_level(monkeypatch, tmp_path):
+    from QAssemble.FLocStc import EImp
+
+    stack = _install_fake_edmft_stack(monkeypatch, hdf5_offset=100.0)
+    fake_eimp_init = stack.cf_mod.EImp.__init__
+
+    def calculate_level(self, **kwargs):
+        fake_eimp_init(self, **kwargs)
+        self.key = kwargs["key"]
+        self.ham = kwargs["hamtb"] + kwargs["sigh"] + kwargs["sigf"] - kwargs["mu"]
+        self.hloc = np.asarray(kwargs["hloc"]).reshape(1, 1, 1)
+        self.floc = np.asarray(kwargs["floc"]).reshape(1, 1, 1)
+        self.mu = kwargs["mu"]
+        EImp.Cal(self)
+
+    monkeypatch.setattr(stack.cf_mod.EImp, "__init__", calculate_level)
+    corr = _edmft_correlation_object(
+        stack.cf_mod, tmp_path, nscf=2, conv=_FakeConvergence(converge_after=2)
+    )
+    corr.GWEDMFT()
+
+    first_bath, first_solver, bath, solver = stack.cf_mod.EImp.instances
+    np.testing.assert_array_equal(first_solver.e, first_bath.e)
+    assert stack.Hyb.instances[1].kwargs["eimp"] is bath.e
+    assert stack.cf_mod.FWeiss.instances[1].kwargs["eimp"] is solver
+    with h5py.File(corr.hdf5path, "r") as handle:
+        np.testing.assert_array_equal(bath.hloc.ravel(), handle["gwedmft/SigHImp/sighimp.1.1"][()])
+        np.testing.assert_array_equal(bath.floc.ravel(), handle["gwedmft/SigFLoc/sigfdc.1.1"][()])
+        np.testing.assert_array_equal(solver.hloc, handle["gwedmft/SigHLoc/sighloc.2.1"][()])
+    raw_fock = stack.HFLoc.instances[1].result.sigf.mixing_calls[0]["value"]
+    np.testing.assert_array_equal(solver.floc.ravel(), raw_fock)
+    assert not np.allclose(bath.floc, solver.floc)
+    np.testing.assert_allclose(solver.e - bath.e, bath.hloc - solver.hloc + bath.floc - solver.floc)
+
+
 def test_gwedmft_runs_each_problem_without_impurity_quantity_dicts(monkeypatch, tmp_path):
     stack = _install_fake_edmft_stack(monkeypatch)
     corr = _edmft_correlation_object(stack.cf_mod, tmp_path, nscf=2,
@@ -1135,7 +1172,9 @@ def test_gwedmft_runs_each_problem_without_impurity_quantity_dicts(monkeypatch, 
         assert [item.kwargs["key"] for item in cls.instances] == ["1", "2"] * 2
     assert not stack.SigC.instances[0].embedded
     assert not stack.PolC.instances[0].embedded
-    for index, eimp in enumerate(stack.cf_mod.EImp.instances):
+    for index, (eimp, solver) in enumerate(zip(
+        stack.cf_mod.EImp.instances[::2], stack.cf_mod.EImp.instances[1::2], strict=True
+    )):
         iteration, key = index // 2 + 1, str(index % 2 + 1)
         hf_dc = stack.HFLoc.instances[index].result
         gw_dc = stack.GWLoc.instances[index].result
@@ -1173,7 +1212,7 @@ def test_gwedmft_runs_each_problem_without_impurity_quantity_dicts(monkeypatch, 
         np.testing.assert_allclose(imp["sigimp"], 4.0 + 1000.0 * (iteration - 1) + offset)
         assert "sighimp" not in dc and "sighimp" not in imp
         fweiss = stack.cf_mod.FWeiss.instances[index]
-        assert fweiss.kwargs["eimp"] is eimp and fweiss.kwargs["hyb"] is hyb
+        assert fweiss.kwargs["eimp"] is solver and fweiss.kwargs["hyb"] is hyb
         assert fweiss.kwargs["mu"] == eimp.kwargs["mu"]
         assert stack.ImpurityAction.instances[index].kwargs["fweiss"] is fweiss
     assert all(len(sigc.embedded) == 4 for sigc in stack.SigC.instances[1:])
@@ -1411,7 +1450,7 @@ def test_gwedmft_static_gw_dc_is_added_before_dc_mixing(monkeypatch, tmp_path):
     saved=[kwargs['obj'] for name,args,kwargs in dc.saved if name=='siggwcloc_static']
     assert len(saved)==1
     np.testing.assert_allclose(saved[0],-0.5)
-    assert stack.cf_mod.FWeiss.instances[0].kwargs['eimp'] is stack.cf_mod.EImp.instances[0]
+    assert stack.cf_mod.FWeiss.instances[0].kwargs['eimp'] is stack.cf_mod.EImp.instances[1]
     assert stack.cf_mod.BWeiss.instances[0].kwargs['static_fit'] is True
 
 
