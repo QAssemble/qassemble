@@ -1291,7 +1291,10 @@ class CorrelationFunction(object):
                 hf_loc_result.sigh.Save("sighloc_bare")
                 dc_h.Save("sighloc")
                 if iteration == 1:
-                    bath_h, bath_f, bath_c = dc_h.hloc, dc_f, dc_c
+                    # G^(0) carries no impurity embedding and no lattice GW correlation
+                    # (pre-run W = V), so the first bath removes nothing dynamic.
+                    # dc_c is still embedded into G^(1) below.
+                    bath_h, bath_f, bath_c = dc_h.hloc, dc_f, np.zeros_like(dc_c)
                     bath_dc_f = dc_f
 
                 eimp_args = dict(

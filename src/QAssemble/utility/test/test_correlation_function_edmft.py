@@ -983,7 +983,7 @@ def test_gwedmft_composes_gw_dc_and_impurity_without_quantity_dicts(monkeypatch,
     assert hyb.kwargs["green"] is stack.GLoc.instances[0].f
     assert hyb.kwargs["sigh"] is eimp.kwargs["hloc"]
     assert hyb.kwargs["sigf"] is hf_dc.sigf.floc
-    assert hyb.kwargs["sigc"] is gw_dc.siggwc.f
+    np.testing.assert_array_equal(hyb.kwargs["sigc"], np.zeros_like(gw_dc.siggwc.f))
     fweiss = stack.cf_mod.FWeiss.instances[0]
     assert hyb.kwargs["eimp"] is eimp.e
     solver = stack.cf_mod.EImp.instances[1]
@@ -1072,7 +1072,7 @@ def test_gwedmft_uses_mixed_non_hartree_dc_in_lattice_and_bath(monkeypatch, tmp_
     np.testing.assert_allclose(eimp.kwargs["floc"], 7.0)
     hyb = stack.Hyb.instances[0]
     np.testing.assert_allclose(hyb.kwargs["sigf"], 7.0)
-    np.testing.assert_allclose(hyb.kwargs["sigc"], 8.0)
+    np.testing.assert_allclose(hyb.kwargs["sigc"], 0.0)
     np.testing.assert_allclose(stack.PolC.instances[1].dc[0].f, 0.25)
     np.testing.assert_allclose(stack.BWeiss.instances[0].p, 0.25)
     with h5py.File(corr.hdf5path, "r") as handle:
@@ -1195,7 +1195,7 @@ def test_gwedmft_runs_each_problem_without_impurity_quantity_dicts(monkeypatch, 
             assert eimp.kwargs["floc"] is hf_dc.sigf.floc
             assert hyb.kwargs["sigh"] is eimp.kwargs["hloc"]
             assert hyb.kwargs["sigf"] is hf_dc.sigf.floc
-            assert hyb.kwargs["sigc"] is gw_dc.siggwc.f
+            np.testing.assert_array_equal(hyb.kwargs["sigc"], np.zeros_like(gw_dc.siggwc.f))
             assert stack.BWeiss.instances[index].p is gw_dc.pol.f
         else:
             offset = 10.0 * (int(key) - 1)
