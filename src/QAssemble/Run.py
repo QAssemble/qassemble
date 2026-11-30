@@ -337,10 +337,13 @@ class Run:
             ohno = NonLoc.get("Ohno", False)
             jth = NonLoc.get("JTH", False)
             oy = NonLoc.get('OhnoYukawa', False)
+            q0 = NonLoc.get("q0", 0.001)
         else:
             ohno = False
             jth = False
             oy = False
+            q0 = 0.001
+        control["ham"]["coulomb"]["q0"] = q0
         # print(jth)
         if ham["TwoBody"]["NonLocal"] == "None":
             control["ham"]["coulomb"]["nonlocal"] = vnonlocparameter
@@ -563,6 +566,7 @@ class Run:
                 jth=jth,
                 ohnoyuka = oy,
                 hdf5file=fn + ".h5",
+                q0=control["ham"]["coulomb"]["q0"],
             )
             end = time.time()
             print("Hartree-Fock calculation finish")
@@ -597,6 +601,7 @@ class Run:
                 jth=jth,
                 ohnoyuka=oy,
                 hdf5file=fn + ".h5",
+                q0=control["ham"]["coulomb"]["q0"],
             )
             end = time.time()
             print("GW calculation finish")

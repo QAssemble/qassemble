@@ -102,3 +102,25 @@ def test_jth_nearest_neighbour_uses_physical_coulomb_prefactor():
     C = 14.39964  # e^2 / (4 pi epsilon_0), in eV angstrom
     expected = C / np.sqrt(r**2 + (C / U)**2)
     assert vr[0, 1, 0, 0, 0].real == pytest.approx(expected)
+
+
+def test_ohno_yukawa_default_matches_explicit_q0():
+    crystal = _graphene()
+    default = V(crystal=crystal, orboption=_vloc_option(), ohnoyuka=True)
+    explicit = V(crystal=crystal, orboption=_vloc_option(), ohnoyuka=True, q0=0.001)
+
+    np.testing.assert_array_equal(default.r, explicit.r)
+    np.testing.assert_array_equal(default.k, explicit.k)
+
+
+@pytest.mark.parametrize("options, q0", [({}, 0.001), ({"q0": 0.1}, 0.1)])
+def test_ohno_yukawa_nearest_neighbour_matches_screened_coulomb(options, q0):
+    crystal = _graphene()
+    U = 8.0
+    v = V(crystal=crystal, orboption=_vloc_option(U), ohnoyuka=True, **options)
+    vr = v.r[:, :, 0, 0, :].reshape((2, 2, *KGRID), order="F")
+
+    r = _bond_length(crystal, 0, 1, np.zeros(3))
+    C = 14.39964  # e^2 / (4 pi epsilon_0), in eV angstrom
+    expected = C * np.exp(-q0 * r) / np.sqrt(r**2 + (C / U)**2)
+    assert vr[0, 1, 0, 0, 0].real == pytest.approx(expected)

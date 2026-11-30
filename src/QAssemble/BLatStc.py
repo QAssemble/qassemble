@@ -365,12 +365,14 @@ class V(BLatStc):
         ohnoyuka: bool = False,
         hdf5file: str = None,
         group: str = None,
+        q0: float = 0.001,
     ):
         """Initialize the static interaction builder."""
         super().__init__(crystal)
         self.k = None
         self.r = None
         self.intamp = None
+        self.q0 = q0
 
         if intamp != None:
             intamplist = []
@@ -766,7 +768,7 @@ class V(BLatStc):
 
         a0 = 0.529177
         au = 27.2114
-        q0 = 0.001
+        q0 = self.q0
 
         for ks in range(ns):
             for js in range(ns):

@@ -71,7 +71,7 @@ class CorrelationFunction(object):
 
         return None
 
-    def HartreeFock(self, itermax : int, mix : float, hopping : dict = None,mode : str = "FromScratch", onsite : dict = None, spin : bool = False, valley : bool = False, avalley : bool = False, site : bool = False, asite : bool = False, aferro : bool = False, loccoulomb : dict = None, nonloccoulomb : list = None, ohno : bool = False, jth : bool = False, ohnoyuka : bool = False, hdf5file : str = 'glob.h5', group : str = 'hf'):
+    def HartreeFock(self, itermax : int, mix : float, hopping : dict = None,mode : str = "FromScratch", onsite : dict = None, spin : bool = False, valley : bool = False, avalley : bool = False, site : bool = False, asite : bool = False, aferro : bool = False, loccoulomb : dict = None, nonloccoulomb : list = None, ohno : bool = False, jth : bool = False, ohnoyuka : bool = False, hdf5file : str = 'glob.h5', group : str = 'hf', q0: float = 0.001):
         """Run the self-consistent Hartree-Fock workflow."""
 
         errmessage = "missing input for HF calculation"
@@ -85,13 +85,13 @@ class CorrelationFunction(object):
         if (mode == 'FromScratch'):
             
             h0 = H0(self.crystal,hopping=hopping,onsite=onsite,hdf5file=hdf5file,group=group)
-            v = V(crystal=self.crystal,orboption=loccoulomb,intamp=nonloccoulomb,ohno=ohno,jth=jth,ohnoyuka=ohnoyuka,hdf5file=hdf5file,group=group)
+            v = V(crystal=self.crystal,orboption=loccoulomb,intamp=nonloccoulomb,ohno=ohno,jth=jth,ohnoyuka=ohnoyuka,hdf5file=hdf5file,group=group,q0=q0)
             self.v = v
 
         elif (mode == 'Restart'):
             group = group + '_restart'
             h0 = H0(self.crystal,hopping=hopping,onsite=onsite,hdf5file=hdf5file,group=group)
-            v = V(crystal=self.crystal,orboption=loccoulomb,intamp=nonloccoulomb,ohno=ohno,jth=jth,ohnoyuka=ohnoyuka,hdf5file=hdf5file,group=group)
+            v = V(crystal=self.crystal,orboption=loccoulomb,intamp=nonloccoulomb,ohno=ohno,jth=jth,ohnoyuka=ohnoyuka,hdf5file=hdf5file,group=group,q0=q0)
             self.v = v
 
 
@@ -178,7 +178,7 @@ class CorrelationFunction(object):
                 gc.collect()
 
 
-    def GWApproximation(self, itermax : int, mix : float, hoppinglist : list = None, onsitelist : list = None, spin : bool = False, valley : bool = False, site : bool = False, aferro : bool = False, loccoulomb : dict = None, nonloccoulomb : list = None,ohno : bool = False, jth : bool = False, ohnoyuka : bool = False, hdf5file : str = 'glob.h5', group : str = 'gw'):
+    def GWApproximation(self, itermax : int, mix : float, hoppinglist : list = None, onsitelist : list = None, spin : bool = False, valley : bool = False, site : bool = False, aferro : bool = False, loccoulomb : dict = None, nonloccoulomb : list = None,ohno : bool = False, jth : bool = False, ohnoyuka : bool = False, hdf5file : str = 'glob.h5', group : str = 'gw', q0: float = 0.001):
         """Run the self-consistent GW approximation workflow."""
 
         errmessage = "missing input for GW calculation"
@@ -191,7 +191,7 @@ class CorrelationFunction(object):
         
         h0 = H0(crystal=self.crystal,hopping=hoppinglist,onsite=onsitelist,hdf5file=hdf5file,group=group)
         g0 = G0(crystal=self.crystal,dlr=self.dlr,h0=h0.k,hdf5file=hdf5file,group=group)
-        v = V(crystal=self.crystal,orboption=loccoulomb,intamp=nonloccoulomb,ohno=ohno,jth=jth,ohnoyuka=ohnoyuka,hdf5file=hdf5file,group=group)
+        v = V(crystal=self.crystal,orboption=loccoulomb,intamp=nonloccoulomb,ohno=ohno,jth=jth,ohnoyuka=ohnoyuka,hdf5file=hdf5file,group=group,q0=q0)
 
         p_mixer = Mixing()
         siggwc_mixer = Mixing()

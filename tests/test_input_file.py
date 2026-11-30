@@ -142,6 +142,18 @@ def test_run_test_mode_reads_explicit_input_file(tmp_path):
     assert run.func is not None
 
 
+@pytest.mark.parametrize("options, q0", [({}, 0.001), ({"q0": 0.1}, 0.1)])
+def test_run_parses_ohno_yukawa_q0(tmp_path, options, q0):
+    input_path = tmp_path / "qassemble.in"
+    sections = _input_sections(tmp_path / "run_smoke")
+    sections["Hamiltonian"]["TwoBody"]["NonLocal"] = {"OhnoYukawa": True, **options}
+    input_path.write_text(repr(sections), encoding="utf-8")
+
+    run = Run(test=True, input_file=input_path)
+
+    assert run.control["ham"]["coulomb"]["q0"] == q0
+
+
 def test_cli_passes_custom_input_file(monkeypatch, capsys):
     calls = []
 
