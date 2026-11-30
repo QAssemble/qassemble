@@ -98,6 +98,7 @@ class CorrelationFunction(object):
 
 
 
+        h_mixer, f_mixer = Mixing(), Mixing()
         for iter in range(1, itermax+1):
             if iter==1:
                 # onsite_temp = None
@@ -129,11 +130,11 @@ class CorrelationFunction(object):
 
             print(hold.occ)
             sigh = SigH(crystal=self.crystal,occ=hold.occ,v=v.k,hdf5file=hdf5file,group=group)
-            sigh.k = sigh.Mixing(iter=iter,mix=mix,Fb=sigh.k,Fm=hartreeold)
+            sigh.k = h_mixer(iter=iter, mix=mix, Fnew=sigh.k, Fold=hartreeold)
             if (iter % 50 == 0):
                 sigh.Save(f'sigh.{iter}')
             sigf = SigF(crystal=self.crystal,occr=hold.occr,v=v.r,hdf5file=hdf5file,group=group)
-            sigf.k = sigf.Mixing(iter=iter,mix=mix,Fb=sigf.k,Fm=fockold)
+            sigf.k = f_mixer(iter=iter, mix=mix, Fnew=sigf.k, Fold=fockold)
             if (iter % 50 == 0):
                 sigf.Save(f'sigf.{iter}')
             hnew = H(crystal=self.crystal,h0=h0.k,beta=self.dlr.beta,sigh=sigh.k,sigf=sigf.k,hdf5file=hdf5file,group=group)

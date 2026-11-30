@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 
 from QAssemble.Run import Run
+from QAssemble.utility.Mixing import Mixing
 
 from conftest import graphene_sections, write_qassemble_input
 
@@ -68,6 +69,22 @@ def test_hf_converges_to_reference_chemical_potential(tmp_path, monkeypatch):
     )
     assert np.isfinite(sigh).all()
     assert np.isfinite(sigf).all()
+
+
+def test_hf_retains_pulay_history_for_hartree_and_fock(tmp_path, monkeypatch):
+    history_sizes = []
+    pulay = Mixing._pulay
+
+    def record_history(mixer, mix, Fnew, Fold):
+        result = pulay(mixer, mix, Fnew, Fold)
+        history_sizes.append(len(mixer._input_history))
+        return result
+
+    monkeypatch.setattr(Mixing, "_pulay", record_history)
+    with _run(tmp_path, monkeypatch, method="hf", nscf=3):
+        pass
+
+    assert history_sizes == [1, 1, 2, 2]
 
 
 def test_gw_converges_to_reference_chemical_potential(tmp_path, monkeypatch):
