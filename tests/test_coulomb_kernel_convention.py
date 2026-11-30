@@ -4,7 +4,7 @@ Pins the real-space label convention of V_ij(R): the entry stored at lattice
 label R must depend only on the minimum-image distance of the bond that the
 hopping input uses for the same label, i.e. |tau_j + R - tau_i| (the graphene
 fixture in conftest.py writes nearest-neighbour A-B hoppings at
-R = (0,0), (-1,0), (0,-1)).  The check is independent of a0 and q0.
+R = (0,0), (-1,0), (0,-1)).  The label checks are independent of a0 and q0.
 """
 
 import itertools
@@ -90,3 +90,15 @@ def test_nearest_neighbour_labels_match_hopping_fixture(kernel):
     nn = [vr[0, 1, R[0], R[1], 0].real for R in ([0, 0], [-1, 0], [0, -1])]
     assert np.ptp(nn) < 1e-10, f"{kernel}: C3-equivalent A-B bonds differ {nn}"
     assert nn[0] == pytest.approx(vr[0, 1].real.max())
+
+
+def test_jth_nearest_neighbour_uses_physical_coulomb_prefactor():
+    crystal = _graphene()
+    U = 8.0
+    v = V(crystal=crystal, orboption=_vloc_option(U), jth=True)
+    vr = v.r[:, :, 0, 0, :].reshape((2, 2, *KGRID), order="F")
+
+    r = _bond_length(crystal, 0, 1, np.zeros(3))
+    C = 14.39964  # e^2 / (4 pi epsilon_0), in eV angstrom
+    expected = C / np.sqrt(r**2 + (C / U)**2)
+    assert vr[0, 1, 0, 0, 0].real == pytest.approx(expected)

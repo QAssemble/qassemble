@@ -533,7 +533,7 @@ class V(BLatStc):
         tempmat = np.zeros(
             (norb, norb, ns, ns, R[0], R[1], R[2]), dtype=complex, order="F"
         )
-        a0 = 0.592
+        a0 = 0.529177
         au = 27.2114
         vloc = copy.deepcopy(self.vloc.vloc)
         # Rtemp = []
@@ -675,7 +675,7 @@ class V(BLatStc):
             (norb, norb, ns, ns, R[0], R[1], R[2]), dtype=complex, order="F"
         )
         # vr = np.zeros((norbc,norbc,norbc,norbc,ns,ns,nr),dtype=complex,order='F')
-        a0 = 0.592
+        a0 = 0.529177
         au = 27.2114
 
         for ks in range(ns):
@@ -764,7 +764,7 @@ class V(BLatStc):
             (norb, norb, ns, ns, R[0], R[1], R[2]), dtype=np.complex128, order="F"
         )
 
-        a0 = 0.592
+        a0 = 0.529177
         au = 27.2114
         q0 = 0.001
 
