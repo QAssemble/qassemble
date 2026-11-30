@@ -890,7 +890,7 @@ class SigH(FLatStc):
                             [b, [m3, m4]] = self.crystal.BAtomOrb(jorb)
                             iorbc3 = self.crystal.FIndex([b, m3])
                             iorbc4 = self.crystal.FIndex([b, m4])
-                            h[iorbc1, iorbc2, js, ik] = (
+                            h[iorbc1, iorbc2, js, ik] += (
                                 self.v[iorb, jorb, js, ks, 0]
                                 * occ[iorbc4, iorbc3, ks]
                                 * C
