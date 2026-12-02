@@ -846,7 +846,7 @@ class GreenInt(FLatDyn):
         for irk in range(nk_local):
             for js in range(ns):
 
-                block = self.kt[:, :, js, irk, :].T  # (ntau, norb, norb)
+                block = np.moveaxis(self.kt[:, :, js, irk, :], -1, 0)  # (ntau, norb, norb)
                 ntau_b = block.shape[0]
                 block_2d = block.reshape(ntau_b, -1)
 
