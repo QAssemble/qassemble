@@ -4,20 +4,25 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "QAssemble"
-version = "0.1.0"
+version = "1.0.2"
 description = "Pure-Python quantum simulation package for electronic structure calculations"
 readme = "README.md"
+license = { text = "GPL-3.0-or-later" }
 requires-python = ">=3.9"
 dependencies = [
     "numpy",
     "scipy",
     "h5py",
-    "mpi4py",
+    "mpi4py>=4.1.1",
+    "mpi4py-fft>=2.0.6",
     "matplotlib",
     "pydlr",
     "sympy",
     "pymatgen",
 ]
+
+[project.optional-dependencies]
+test = ["pytest", "nbmake"]
 
 [project.scripts]
 qassemble = "QAssemble.CLI:main"
@@ -25,3 +30,10 @@ qassemble-migrate-hdf5 = "QAssemble.migrate_hdf5:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+markers = [
+    "slow: manuscript-scale reproduction runs (deselect with '-m \"not slow\"')",
+]

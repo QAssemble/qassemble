@@ -19,6 +19,7 @@ from .FLatDyn import FLatDyn
 # from .FTGrid import FTGrid
 from .utility.DLR import DLR
 from .utility.Fourier import Fourier
+from .utility.StagedHDF5 import storage_subgroup
 
 logger = logging.getLogger("QAssemble")
 
@@ -447,11 +448,11 @@ class FPathDyn(object):
         glob = h5py.File(self.hdf5file, "r")
         gw = glob["gw"]
         if gauxmode == "asisit":
-            kf = gw["GreenInt"]["gkf"][:]
+            kf = gw[storage_subgroup("GreenInt")]["gkf"][:]
         if gauxmode == "auxg":
-            sigmah = gw["SigmaHartree"]["sigmah"][:]
-            sigmaf = gw["SigmaFock"]["sigmaf"][:]
-            kf = gw["SigmaGWC"]["sigmagwckf"][:]
+            sigmah = gw[storage_subgroup("SigmaHartree")]["sigmah"][:]
+            sigmaf = gw[storage_subgroup("SigmaFock")]["sigmaf"][:]
+            kf = gw[storage_subgroup("SigmaGWC")]["sigmagwckf"][:]
             # kf = np.zeros_like(tempmat3,dtype=np.complex128)
             # for iomega in range(kf.shape[4]):
             #     kf[...,iomega] += tempmat+tempmat2+tempmat3[...,iomega]
