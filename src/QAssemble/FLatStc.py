@@ -9,6 +9,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import scipy.linalg
 import scipy.optimize
+from mpi4py import MPI
 
 from .Crystal import Crystal
 from .utility.Common import Common
@@ -510,7 +511,10 @@ class FLatStc(object):
                         )
                         if abs(err) > 1.0e-6:
                             logger.error(errmessage)
-                            sys.exit()
+                            if self.nodedict is not None:
+                                MPI.COMM_WORLD.Abort(1)
+                            else:
+                                sys.exit(1)
         return None
 
     def CheckGroup(self, filepath: str, group: str):

@@ -6,6 +6,7 @@ import sys
 
 import h5py
 import numpy as np
+from mpi4py import MPI
 
 from .BLocStc import VLoc
 from .Crystal import Crystal
@@ -321,7 +322,10 @@ class BLatStc(object):
                             )
                             if abs(err) > 1.0e-6:
                                 logger.error(errmessage)
-                                sys.exit()
+                                if self.nodedict is not None:
+                                    MPI.COMM_WORLD.Abort(1)
+                                else:
+                                    sys.exit(1)
         return None
 
     def R2KArb(self, matr: np.ndarray = None, kpoint: np.ndarray = None):  # R2KAny

@@ -72,12 +72,12 @@ def _write_bp_dataset(bp_path: str, data: np.ndarray) -> None:
 
     if hasattr(adios2, "Stream"):
         with adios2.Stream(bp_path, "w") as stream:
-            stream.write(_DATA_VAR_NAME, np.asarray(data))
+            stream.write(_DATA_VAR_NAME, np.asarray(data, order="C"))
         return
 
     if hasattr(adios2, "open"):
         with adios2.open(bp_path, "w") as stream:
-            stream.write(_DATA_VAR_NAME, np.asarray(data))
+            stream.write(_DATA_VAR_NAME, np.asarray(data, order="C"))
         return
 
     raise RuntimeError("Unsupported ADIOS2 Python API: neither Stream nor open is available.")
