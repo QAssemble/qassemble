@@ -7,7 +7,7 @@ class Mixing:
     Supports linear mixing and Pulay mixing (DIIS).
     """
 
-    def __init__(self, method: str = "pulay", npulay: int = 5):
+    def __init__(self, method: str = "pulay", npulay: int = 5, comm=None):
         """
         Parameters
         ----------
@@ -19,6 +19,7 @@ class Mixing:
         """
         self.method = method.lower()
         self.npulay = npulay
+        self.comm = comm
         self._input_history: list[np.ndarray] = []
         self._residual_history: list[np.ndarray] = []
 
@@ -100,6 +101,9 @@ class Mixing:
                 Cij = np.vdot(self._residual_history[i], self._residual_history[j]).real
                 C[i, j] = Cij
                 C[j, i] = Cij
+
+        if self.comm is not None:
+            C = self.comm.allreduce(C)
 
         # Obtain optimal coefficients via inverse of C, then normalize
         try:

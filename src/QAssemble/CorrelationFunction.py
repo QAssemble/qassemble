@@ -3,6 +3,7 @@ import matplotlib.pyplot as plt
 import sys, os, time
 import gc
 import logging
+from mpi4py import MPI
 from .Crystal import Crystal
 # from .FTGrid import FTGrid
 from .utility.DLR import DLR
@@ -51,6 +52,8 @@ class CorrelationFunction(object):
         check = 0
         tempmat = abs(mat1-mat2)
         check = tempmat.max()
+        if self.nodedict is not None:
+            check = MPI.COMM_WORLD.allreduce(check, op=MPI.MAX)
         return check
 
     def TightBinding(self, hopping : dict = None, onsite : dict = None, spin : bool = False, site : bool = False, valley : bool = False, hdf5file : str = 'glob.h5'):
@@ -334,8 +337,12 @@ class CorrelationFunction(object):
             group=group,
         )
 
-        pol_mixer = Mixing()
-        sig_mixer = Mixing()
+        if self.nodedict is None:
+            pol_mixer = Mixing()
+            sig_mixer = Mixing()
+        else:
+            pol_mixer = Mixing(comm=MPI.COMM_WORLD)
+            sig_mixer = Mixing(comm=MPI.COMM_WORLD)
 
         self.gw_object_times = []
         for iter in range(1,itermax+1):
