@@ -16,7 +16,7 @@ from .utility.Common import Common
 from .utility.Dyson import Dyson
 from .utility.Fourier import Fourier
 from .utility.Mixing import Mixing
-from .utility.StagedHDF5 import save_distributed_dataset
+from .utility.StagedHDF5 import save_distributed_dataset, storage_subgroup
 
 logger = logging.getLogger("QAssemble")
 
@@ -579,7 +579,7 @@ class NIHamiltonian(FLatStc):
         self.ferro = ferro
         self.aferro = aferro
         self.group = group
-        self.subgroup = self.__class__.__name__
+        self.subgroup = storage_subgroup(self.__class__.__name__)
         # print(self.onsite)
         self.k = None
         self.r = None
@@ -813,7 +813,7 @@ class SigmaHartree(FLatStc):
         self.vbare = vbare
         self.hdf5file = hdf5file
         self.group = group
-        self.subgroup = self.__class__.__name__
+        self.subgroup = storage_subgroup(self.__class__.__name__)
         self.occ = occ
 
         logger.info("Hartree Self-energy Calculation Start")
@@ -1008,7 +1008,7 @@ class SigmaFock(FLatStc):
         self.k = None
         self.hdf5file = hdf5file
         self.group = group
-        self.subgroup = self.__class__.__name__
+        self.subgroup = storage_subgroup(self.__class__.__name__)
         # self.green = green
         self.occr = occr
         self.vbare = vbare
@@ -1143,7 +1143,7 @@ class Hamiltonian(FLatStc):
         self.mu = 0
         self.hdf5file = hdf5file
         self.group = group
-        self.subgroup = self.__class__.__name__
+        self.subgroup = storage_subgroup(self.__class__.__name__)
         # self.muold = mu
         logger.info("Hamiltonian with Self-energy Calculation Start")
         self.CalMu0()
@@ -1473,7 +1473,7 @@ class ZFactor(FLatStc):
         self.k = None
         self.hdf5file = hdf5file
         self.group = group
-        self.subgroup = self.__class__.__name__
+        self.subgroup = storage_subgroup(self.__class__.__name__)
 
         logger.info("Z-factor Calculation Start")
         self.Cal()
@@ -1579,7 +1579,7 @@ class SigmaStc(FLatStc):
         self.k = None
         self.hdf5file = hdf5file
         self.group = group
-        self.subgroup = self.__class__.__name__
+        self.subgroup = storage_subgroup(self.__class__.__name__)
 
         logger.info("Static Self-energy Calculation Start")
         self.Cal()

@@ -7,7 +7,7 @@ from mpi4py import MPI
 from .Crystal import Crystal
 # from .FTGrid import FTGrid
 from .utility.DLR import DLR
-from .utility.StagedHDF5 import load_saved_dataset
+from .utility.StagedHDF5 import load_saved_dataset, storage_subgroup
 from .FLatDyn import *
 from .FLatStc import *
 from .FLocDyn import *
@@ -193,19 +193,28 @@ class CorrelationFunction(object):
                         avalley=avalley,
                         asite=asite,
                     )
-                    hk = load_saved_dataset(
-                        hdf5file=hdf5file,
-                        group="hf",
-                        subgroup="Hamiltonian",
-                        dataset_name="hk",
-                    )
-                    if self.nodedict is not None:
+                    read_hk = dict(hdf5file=hdf5file, group="hf",
+                                   subgroup=storage_subgroup(Hamiltonian.__name__), dataset_name="hk")
+                    if self.nodedict is None:
+                        hk = load_saved_dataset(**read_hk)
+                    else:
+                        world = MPI.COMM_WORLD
+                        hk, error = None, None
+                        if world.Get_rank() == 0:
+                            try:
+                                hk = load_saved_dataset(**read_hk)
+                            except Exception as exc:
+                                error = exc
+                        hk, error = world.bcast((hk, error), root=0)
+                        if error is not None:
+                            raise error
                         rank = self.nodedict["commk"].Get_rank()
-                        nk_local = len(self.nodedict["kloc2glob"][rank])
+                        loc_to_glob = self.nodedict["kloc2glob"][rank]
+                        nk_local = len(loc_to_glob)
                         nk_global = len(self.crystal.kpoint)
                         if hk.shape[3] == nk_global:
                             hk = np.asfortranarray(
-                                np.take(hk, self.nodedict["kloc2glob"][rank], axis=3)
+                                np.take(hk, [loc_to_glob[i] for i in range(nk_local)], axis=3)
                             )
                         elif hk.shape[3] != nk_local:
                             raise ValueError(
@@ -371,8 +380,7 @@ class CorrelationFunction(object):
                 hdf5file=hdf5file,
                 group=group,
             )
-            if (iter % 50 == 0)or(iter == 1):
-                sigmah.Save(f'sigmah.{iter}')
+            sigmah.Save(f'sigmah.{iter}')
             # print("Hartree calculation finish")
             # print("Fock calculation start")
             sigmaf = SigmaFock(
@@ -383,8 +391,7 @@ class CorrelationFunction(object):
                 hdf5file=hdf5file,
                 group=group,
             )
-            if (iter % 50 == 0)or(iter == 1):
-                sigmaf.Save(f'sigmaf.{iter}')
+            sigmaf.Save(f'sigmaf.{iter}')
             # print("Fock calculation finish")
             # print("Polarizability calculation start")
             t0 = time.perf_counter()
@@ -393,15 +400,13 @@ class CorrelationFunction(object):
             if iter == 1:
                 pkfold = np.zeros_like(pol.kf)
             pol.kf = pol_mixer(iter=iter, mix=mix, Fnew=pol.kf, Fold=pkfold)
-            if (iter % 50 == 0)or(iter == 1):
-                pol.Save(f'pkf.{iter}')
+            pol.Save(f'pkf.{iter}')
             # print("Polarizability calculation finish")
             # print("Screened coulomb interaction calculation start")
             t0 = time.perf_counter()
             w = WLat(crystal=self.crystal,dlr=self.dlr,nodedict=self.nodedict,pol=pol.kf,vbare=vbare.k,c=self.c,hdf5file=hdf5file,group=group)
             iter_timing["WLat"] = time.perf_counter() - t0
-            if (iter % 50 == 0)or(iter == 1):
-                w.Save(f'wkf.{iter}')
+            w.Save(f'wkf.{iter}')
             # w.Save(w.ckf,f'wckf.{iter}')
             # print("Screened coulomb interaction calculation finish")
             # print("GW self-energy calculation start")
@@ -411,16 +416,14 @@ class CorrelationFunction(object):
             if iter == 1:
                 ckfold = np.zeros_like(sigmagwc.kf)
             sigmagwc.kf = sig_mixer(iter=iter, mix=mix, Fnew=sigmagwc.kf, Fold=ckfold)
-            if (iter % 50 == 0)or(iter == 1):
-                sigmagwc.Save(f'sigmagwckf.{iter}')
+            sigmagwc.Save(f'sigmagwckf.{iter}')
             # print("GW self-energy calculation finish")
             # print("GW green's function calculation start")
             t0 = time.perf_counter()
 
             gnew = GreenInt(crystal=self.crystal,dlr=self.dlr,nodedict=self.nodedict,greenbare=gbare.kf,sigmah=sigmah.k,sigmaf=sigmaf.k,sigmagwc=sigmagwc.kf,hdf5file=hdf5file,group=group)
             iter_timing["GreenInt"] = time.perf_counter() - t0
-            if (iter % 50 == 0)or(iter == 1):
-                gnew.Save(f'gkf.{iter}')
+            gnew.Save(f'gkf.{iter}')
             # print("GW green's function calculation start")
             self.gw_object_times.append(iter_timing)
             init_msg = ""

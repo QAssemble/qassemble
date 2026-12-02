@@ -11,7 +11,7 @@ from .utility.DLR import DLR
 from .utility.Fourier import Fourier
 from .utility.Dyson import Dyson
 from .utility.Mixing import Mixing
-from .utility.StagedHDF5 import save_distributed_dataset
+from .utility.StagedHDF5 import save_distributed_dataset, storage_subgroup
 
 logger = logging.getLogger("QAssemble")
 
@@ -769,7 +769,7 @@ class PolLat(BLatDyn):
         )
         self.hdf5file = hdf5file
         self.group = group
-        self.subgroup = self.__class__.__name__
+        self.subgroup = storage_subgroup(self.__class__.__name__)
         if green is None:
             logger.error("Error, There is no Green's function.")
             sys.exit()
@@ -914,7 +914,7 @@ class WLat(BLatDyn):
         self.c = c
         self.hdf5file = hdf5file
         self.group = group
-        self.subgroup = self.__class__.__name__
+        self.subgroup = storage_subgroup(self.__class__.__name__)
         if pol is None:
             logger.error("Error, polarizability doesn't exist")
             sys.exit()

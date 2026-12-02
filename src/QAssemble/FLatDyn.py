@@ -13,7 +13,7 @@ from .utility.Common import Common
 from .utility.Fourier import Fourier
 from .utility.Dyson import Dyson
 from .utility.Mixing import Mixing
-from .utility.StagedHDF5 import save_distributed_dataset
+from .utility.StagedHDF5 import save_distributed_dataset, storage_subgroup
 
 
 logger = logging.getLogger("QAssemble")
@@ -701,7 +701,7 @@ class GreenBare(FLatDyn):
         self.rf = None
         self.hdf5file = hdf5file
         self.group = group
-        self.subgroup = self.__class__.__name__
+        self.subgroup = storage_subgroup(self.__class__.__name__)
 
         logger.info("Bare Green's function Calculation Start")
         start = time.time()
@@ -780,7 +780,7 @@ class GreenInt(FLatDyn):
         self._tau_beta = self.dlr.beta
         self.hdf5file = hdf5file
         self.group = group
-        self.subgroup = self.__class__.__name__
+        self.subgroup = storage_subgroup(self.__class__.__name__)
         
         logger.info("Interacting Green's function Calculation Start")
         start = time.time()
@@ -1017,7 +1017,7 @@ class SigmaGWC(FLatDyn):
         self.z = np.zeros((norb, norb, ns, nk_local), dtype=np.complex128)
         self.hdf5file = hdf5file
         self.group = group
-        self.subgroup = self.__class__.__name__
+        self.subgroup = storage_subgroup(self.__class__.__name__)
 
         if wlat.shape[4] != nr_local:
             raise ValueError(

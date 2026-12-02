@@ -12,7 +12,7 @@ from .BLocStc import VLoc
 from .Crystal import Crystal
 from .utility.Fourier import Fourier
 from .utility.Dyson import Dyson
-from .utility.StagedHDF5 import save_distributed_dataset
+from .utility.StagedHDF5 import save_distributed_dataset, storage_subgroup
 
 logger = logging.getLogger("QAssemble")
 
@@ -393,7 +393,7 @@ class VBare(BLatStc):
         self.sigmaonsiter = None
         self.hdf5file = hdf5file
         self.group = group
-        self.subgroup = self.__class__.__name__
+        self.subgroup = storage_subgroup(self.__class__.__name__)
 
         logger.info("Bare Coulomb Interaction Calculation Start")
         if (ohno == False) and (intamp == None) and (jth == False):

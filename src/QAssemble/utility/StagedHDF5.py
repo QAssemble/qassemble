@@ -18,8 +18,24 @@ _LOC_KEY_TO_COMM_KEY = {
     "bloc": "commboson",
 }
 
-_DATA_VAR_NAME = "data"
-_SCALAR_PREFIX = "__scalar__"
+LEGACY_CLASS_GROUPS = {
+    "NIHamiltonian": "H0",
+    "Hamiltonian": "H",
+    "SigmaHartree": "SigH",
+    "SigmaFock": "SigF",
+    "GreenBare": "G0",
+    "GreenInt": "G",
+    "SigmaGWC": "SigGWC",
+    "PolLat": "P",
+    "WLat": "W",
+    "VBare": "V",
+    "ZFactor": "Z",
+    "SigmaStc": "SigStc",
+}
+
+
+def storage_subgroup(class_name: str) -> str:
+    return LEGACY_CLASS_GROUPS.get(class_name, class_name)
 
 
 def _sanitize_component(component: str) -> str:
@@ -28,106 +44,19 @@ def _sanitize_component(component: str) -> str:
     return text.strip("._") or "root"
 
 
-def _storage_root(hdf5file: str) -> str:
-    abspath = os.path.abspath(hdf5file)
-    stem, ext = os.path.splitext(abspath)
-    if ext:
-        return f"{stem}.adios2"
-    return f"{abspath}.adios2"
-
-
-def _dataset_file_path(
-    hdf5file: str,
-    group: str,
-    subgroup: str,
-    dataset_name: str,
-) -> str:
-    root = _storage_root(hdf5file)
-    return os.path.join(
-        root,
-        _sanitize_component(group),
-        _sanitize_component(subgroup),
-        f"{_sanitize_component(dataset_name)}.bp",
-    )
-
-
-def _scalar_dataset_name(name: str) -> str:
-    return f"{_SCALAR_PREFIX}{name}"
-
-
-def _import_adios2():
-    try:
-        import adios2  # type: ignore
-    except ImportError as exc:
-        raise RuntimeError(
-            "ADIOS2 backend is selected but 'adios2' Python package is not available. "
-            "Install ADIOS2 Python bindings to enable distributed checkpoint I/O."
-        ) from exc
-    return adios2
-
-
-def _write_bp_dataset(bp_path: str, data: np.ndarray) -> None:
-    adios2 = _import_adios2()
-    os.makedirs(os.path.dirname(bp_path), exist_ok=True)
-
-    if hasattr(adios2, "Stream"):
-        with adios2.Stream(bp_path, "w") as stream:
-            stream.write(_DATA_VAR_NAME, np.asarray(data, order="C"))
-        return
-
-    if hasattr(adios2, "open"):
-        with adios2.open(bp_path, "w") as stream:
-            stream.write(_DATA_VAR_NAME, np.asarray(data, order="C"))
-        return
-
-    raise RuntimeError("Unsupported ADIOS2 Python API: neither Stream nor open is available.")
-
-
-def _read_bp_dataset(bp_path: str) -> np.ndarray:
-    adios2 = _import_adios2()
-
-    if hasattr(adios2, "Stream"):
-        with adios2.Stream(bp_path, "r") as stream:
-            for _ in stream.steps():
-                return np.asarray(stream.read(_DATA_VAR_NAME))
-        raise KeyError(f"Dataset variable '{_DATA_VAR_NAME}' not found in {bp_path}.")
-
-    if hasattr(adios2, "open"):
-        with adios2.open(bp_path, "r") as stream:
-            return np.asarray(stream.read(_DATA_VAR_NAME))
-
-    raise RuntimeError("Unsupported ADIOS2 Python API: neither Stream nor open is available.")
-
-
 def _write_dataset(
     hdf5file: str,
     group: str,
     subgroup: str,
     dataset_name: str,
     data: np.ndarray,
+    scalar_datasets: Optional[dict] = None,
 ) -> None:
-    bp_path = _dataset_file_path(hdf5file, group, subgroup, dataset_name)
-    _write_bp_dataset(bp_path, np.asarray(data))
-
-
-def _write_scalars(
-    hdf5file: str,
-    group: str,
-    subgroup: str,
-    scalar_datasets: Optional[dict],
-) -> None:
-    if not scalar_datasets:
-        return
-
-    for name, value in scalar_datasets.items():
-        arr = np.asarray(value)
-        _write_dataset(
-            hdf5file=hdf5file,
-            group=group,
-            subgroup=subgroup,
-            dataset_name=_scalar_dataset_name(name),
-            data=arr,
-        )
+    with h5py.File(hdf5file, "a") as file:
+        target = file.require_group(group).require_group(subgroup)
+        target.create_dataset(dataset_name, data=data)
+        for name, value in (scalar_datasets or {}).items():
+            target.create_dataset(name, data=float(np.real(value)))
 
 
 def load_saved_dataset(
@@ -137,14 +66,8 @@ def load_saved_dataset(
     subgroup: str,
     dataset_name: str,
 ) -> np.ndarray:
-    bp_path = _dataset_file_path(hdf5file, group, subgroup, dataset_name)
-    if os.path.isfile(bp_path):
-        return _read_bp_dataset(bp_path)
-
     with h5py.File(hdf5file, "r") as file:
-        group_obj = file[group]
-        subgroup_obj = group_obj[subgroup]
-        return np.asarray(subgroup_obj[dataset_name][:])
+        return np.asarray(file[group][subgroup][dataset_name][()])
 
 
 def _world_comm():
@@ -182,7 +105,7 @@ def _stage_dir(hdf5file: str, group: str, subgroup: str, dataset_name: str) -> s
         ]
     )
 
-    return os.path.join(os.path.dirname(abspath), ".staged_adios2", folder)
+    return os.path.join(os.path.dirname(abspath), ".staged_hdf5", folder)
 
 
 def _owner_for_replicated_comms(nodedict: dict, replicated_comm_keys: Set[str]) -> bool:
@@ -278,7 +201,7 @@ def _make_indexer(ndim: int, axis_indices: Dict[int, List[int]]) -> tuple:
     return tuple(indexer)
 
 
-def _consolidate_from_manifest(manifest_path: str) -> None:
+def _consolidate_from_manifest(manifest_path: str, scalar_datasets: Optional[dict]) -> None:
     with open(manifest_path, "r", encoding="utf-8") as handle:
         manifest = json.load(handle)
 
@@ -326,6 +249,7 @@ def _consolidate_from_manifest(manifest_path: str) -> None:
         manifest["subgroup"],
         manifest["dataset_name"],
         dataset,
+        scalar_datasets,
     )
 
 
@@ -341,11 +265,10 @@ def save_distributed_dataset(
     replicated_comm_keys: Optional[List[str]] = None,
     scalar_datasets: Optional[dict] = None,
 ) -> None:
-    array = np.asarray(data)
+    array = np.asarray(data, dtype=np.complex128)
 
     if nodedict is None:
-        _write_dataset(hdf5file, group, subgroup, dataset_name, array)
-        _write_scalars(hdf5file, group, subgroup, scalar_datasets)
+        _write_dataset(hdf5file, group, subgroup, dataset_name, array, scalar_datasets)
         return
 
     world = _world_comm()
@@ -378,6 +301,7 @@ def save_distributed_dataset(
         metadata["path"] = None
 
     gathered = world.gather(metadata, root=0)
+    error = None
 
     if world_rank == 0:
         manifest = {
@@ -402,8 +326,13 @@ def save_distributed_dataset(
             dataset_name,
             sum(1 for shard in gathered if shard["owner"]),
         )
-        _consolidate_from_manifest(manifest_path)
-        _write_scalars(hdf5file, group, subgroup, scalar_datasets)
-        shutil.rmtree(stage_dir)
+        try:
+            _consolidate_from_manifest(manifest_path, scalar_datasets)
+            shutil.rmtree(stage_dir)
+        except Exception as exc:
+            error = exc
 
+    error = world.bcast(error, root=0)
+    if error is not None:
+        raise error
     world.Barrier()
