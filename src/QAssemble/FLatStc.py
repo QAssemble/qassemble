@@ -536,7 +536,7 @@ class FLatStc(object):
         kpoint_temp=np.array(list(itertools.product(np.linspace(0,1,num=kgrid[2],endpoint=False),np.linspace(0,1,num=kgrid[1],endpoint=False),np.linspace(0,1,num=kgrid[0],endpoint=False))))
         kpoint=np.fliplr(kpoint_temp)
         bk = kpoint@self.crystal.bvec
-        bk2 = bk.reshape((kgrid[0],kgrid[1],kgrid[2],3))
+        bk2 = bk.reshape((kgrid[0],kgrid[1],kgrid[2],3), order='F')
 
         for ik in range(len(bk)):
             kp = bk[ik]
@@ -672,7 +672,7 @@ class NIHamiltonian(FLatStc):
         # for iorb in range(norb):
         #     tempmat[iorb,iorb,js,0,0,0] = +self.onsitelist[iorb]
         # Hermitian check
-        tempmat = np.asfortranarray(tempmat.reshape((norb, norb, ns, nk)))
+        tempmat = np.asfortranarray(tempmat.reshape((norb, norb, ns, nk), order="F"))
 
         self.r = self._slice_local_kr(tempmat, "rloc2glob")
         hamtb = self.R2K(self.r)

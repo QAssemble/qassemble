@@ -347,10 +347,10 @@ class Fourier:
         norb, _, ns, nk = fin.shape
         nx, ny, nz = Fourier._validate_kgrid(kgrid, nk)
         grid = np.asfortranarray(fin, dtype=np.complex128).reshape(
-            (norb, norb, ns, nx, ny, nz)
+            (norb, norb, ns, nx, ny, nz), order="F"
         )
         real_grid = np.fft.ifftn(grid, axes=(-3, -2, -1))
-        return real_grid.reshape((norb, norb, ns, nk))
+        return real_grid.reshape((norb, norb, ns, nk), order="F")
     
     @staticmethod
     def FLatDynK2R(fin: np.ndarray, kgrid: Tuple[int, int, int]) -> np.ndarray:
@@ -372,10 +372,10 @@ class Fourier:
         norb, _, ns, nk, nfreq = fin.shape
         nx, ny, nz = Fourier._validate_kgrid(kgrid, nk)
         grid = np.asfortranarray(fin, dtype=np.complex128).reshape(
-            (norb, norb, ns, nx, ny, nz, nfreq)
+            (norb, norb, ns, nx, ny, nz, nfreq), order="F"
         )
         real_grid = np.fft.ifftn(grid, axes=(-4, -3, -2))
-        return real_grid.reshape((norb, norb, ns, nk, nfreq))
+        return real_grid.reshape((norb, norb, ns, nk, nfreq), order="F")
     
     @staticmethod
     def FLatStcR2K(fin: np.ndarray, kgrid: Tuple[int, int, int]) -> np.ndarray:
@@ -399,10 +399,10 @@ class Fourier:
         norb, _, ns, nr = fin.shape
         nx, ny, nz = Fourier._validate_kgrid(kgrid, nr)
         grid = np.asfortranarray(fin, dtype=np.complex128).reshape(
-            (norb, norb, ns, nx, ny, nz)
+            (norb, norb, ns, nx, ny, nz), order="F"
         )
         k_grid = np.fft.fftn(grid, axes=(-3, -2, -1))
-        return k_grid.reshape((norb, norb, ns, nr))
+        return k_grid.reshape((norb, norb, ns, nr), order="F")
     
     @staticmethod
     def FLatDynR2K(fin: np.ndarray, kgrid: Tuple[int, int, int]) -> np.ndarray:
@@ -424,10 +424,10 @@ class Fourier:
         norb, _, ns, nr, nfreq = fin.shape
         nx, ny, nz = Fourier._validate_kgrid(kgrid, nr)
         grid = np.asfortranarray(fin, dtype=np.complex128).reshape(
-            (norb, norb, ns, nx, ny, nz, nfreq)
+            (norb, norb, ns, nx, ny, nz, nfreq), order="F"
         )
         k_grid = np.fft.fftn(grid, axes=(-4, -3, -2))
-        return k_grid.reshape((norb, norb, ns, nr, nfreq))
+        return k_grid.reshape((norb, norb, ns, nr, nfreq), order="F")
     
     @staticmethod
     def BLatStcK2R(fin: np.ndarray, kgrid: Tuple[int, int, int]) -> np.ndarray:
@@ -449,10 +449,10 @@ class Fourier:
         norb, _, ns, _, nk = fin.shape
         nx, ny, nz = Fourier._validate_kgrid(kgrid, nk)
         grid = np.asfortranarray(fin, dtype=np.complex128).reshape(
-            (norb, norb, ns, ns, nx, ny, nz)
+            (norb, norb, ns, ns, nx, ny, nz), order="F"
         )
         real_grid = np.fft.ifftn(grid, axes=(-3, -2, -1))
-        return real_grid.reshape((norb, norb, ns, ns, nk))
+        return real_grid.reshape((norb, norb, ns, ns, nk), order="F")
     
     @staticmethod
     def BLatDynK2R(fin: np.ndarray, kgrid: Tuple[int, int, int]) -> np.ndarray:
@@ -474,10 +474,10 @@ class Fourier:
         norb, _, ns, _, nk, nfreq = fin.shape
         nx, ny, nz = Fourier._validate_kgrid(kgrid, nk)
         grid = np.asfortranarray(fin, dtype=np.complex128).reshape(
-            (norb, norb, ns, ns, nx, ny, nz, nfreq)
+            (norb, norb, ns, ns, nx, ny, nz, nfreq), order="F"
         )
         real_grid = np.fft.ifftn(grid, axes=(-4, -3, -2))
-        return real_grid.reshape((norb, norb, ns, ns, nk, nfreq))
+        return real_grid.reshape((norb, norb, ns, ns, nk, nfreq), order="F")
     
     @staticmethod
     def BLatStcR2K(fin: np.ndarray, kgrid: Tuple[int, int, int]) -> np.ndarray:
@@ -499,10 +499,10 @@ class Fourier:
         norb, _, ns, _, nr = fin.shape
         nx, ny, nz = Fourier._validate_kgrid(kgrid, nr)
         grid = np.asfortranarray(fin, dtype=np.complex128).reshape(
-            (norb, norb, ns, ns, nx, ny, nz)
+            (norb, norb, ns, ns, nx, ny, nz), order="F"
         )
         k_grid = np.fft.fftn(grid, axes=(-3, -2, -1))
-        return k_grid.reshape((norb, norb, ns, ns, nr))
+        return k_grid.reshape((norb, norb, ns, ns, nr), order="F")
     
     @staticmethod
     def BLatDynR2K(fin: np.ndarray, kgrid: Tuple[int, int, int]) -> np.ndarray:
@@ -524,10 +524,10 @@ class Fourier:
         norb, _, ns, _, nr, nfreq = fin.shape
         nx, ny, nz = Fourier._validate_kgrid(kgrid, nr)
         grid = np.asfortranarray(fin, dtype=np.complex128).reshape(
-            (norb, norb, ns, ns, nx, ny, nz, nfreq)
+            (norb, norb, ns, ns, nx, ny, nz, nfreq), order="F"
         )
         k_grid = np.fft.fftn(grid, axes=(-4, -3, -2))
-        return k_grid.reshape((norb, norb, ns, ns, nr, nfreq))
+        return k_grid.reshape((norb, norb, ns, ns, nr, nfreq), order="F")
     
     @staticmethod
     def FPathStcR2K(fin: np.ndarray, kvec: np.ndarray, rvec: np.ndarray) -> np.ndarray:

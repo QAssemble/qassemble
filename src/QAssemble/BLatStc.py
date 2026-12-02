@@ -453,7 +453,7 @@ class VBare(BLatStc):
                     tempmat[iorb, jorb, js, ks, R[0], R[1], R[2]] = vij
                     tempmat[jorb, iorb, js, ks, -R[0], -R[1], -R[2]] = vij
 
-        vnlr = tempmat.reshape((norb, norb, ns, ns, nk))
+        vnlr = tempmat.reshape((norb, norb, ns, ns, nk), order="F")
 
         # serial R2K (phase factor 포함)
         saved_nodedict = self.nodedict
@@ -651,7 +651,7 @@ class VBare(BLatStc):
                             tempmat[iorb, jorb, js, ks, ix, iy, iz] = vij
                             tempmat[jorb, iorb, js, ks, -ix, -iy, -iz] = vij
 
-        vr = tempmat.reshape((norb, norb, ns, ns, nr))
+        vr = tempmat.reshape((norb, norb, ns, ns, nr), order="F")
 
         self.nonlocr = copy.deepcopy(vr)
 
@@ -720,7 +720,7 @@ class VBare(BLatStc):
                                     tempmat[iorb, jorb, js, ks, ix, iy, iz] = vij
                                     # tempmat[jorb, iorb, js, ks, -ix, -iy, -iz] = vij
 
-        vr = tempmat.reshape((norb, norb, ns, ns, nr))
+        vr = tempmat.reshape((norb, norb, ns, ns, nr), order="F")
 
         self.nonlocr = copy.deepcopy(vr)
 
@@ -820,7 +820,7 @@ class VBare(BLatStc):
 
                                     tempmat[iorb, jorb, js, ks, ix, iy, iz] = vij
 
-        vr = tempmat.reshape((norb, norb, ns, ns, nr))
+        vr = tempmat.reshape((norb, norb, ns, ns, nr), order="F")
 
         self.nonlocr = np.copy(vr)
 
