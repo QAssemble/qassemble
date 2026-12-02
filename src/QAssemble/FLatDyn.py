@@ -794,21 +794,13 @@ class GreenInt(FLatDyn):
     def CalMu0(self):
 
         norb, _, ns, nrk, nomega = self.gbare.shape
-        sigma = np.zeros((norb,norb,ns,nrk,nomega),dtype=np.complex128)
+        sigma = np.zeros((norb,norb,ns,nrk,nomega),dtype=np.complex128,order="F")
         logger.info("Initialization start")
         if (self.sigmah is None)and(self.sigmaf is None)and(self.sigmac is None):
             self.gkfmu0 = np.array(self.gbare, dtype=np.complex128, copy=True)
         else:
             if (self.sigmah is not None):
-                # print(sigma[:,:,0,0,0])
-                diag = np.diagonal(self.sigmah[:,:,0,0])
-                const = np.mean(diag, dtype=np.float64)
-                self.c = np.real(const)
-                # print(const)
                 sigma += self.StcEmbedding(self.sigmah)
-                sigma += self.ChemEmbedding(-const)
-                # logger.info('Hartree')
-                # logger.debug(sigma[:,:,0,0,0])
             if (self.sigmaf is not None):
                 # print(sigma[:,:,0,0,0])
                 sigma += self.StcEmbedding(self.sigmaf)
@@ -893,7 +885,7 @@ class GreenInt(FLatDyn):
         nfreq = len(self.dlr.omega)
 
         # Use cached G0inv: G(mu) = (G0inv + mu*I)^{-1}
-        mat = np.array(g0inv_cache, dtype=np.complex128, copy=True)
+        mat = g0inv_cache.copy()
         diag = np.arange(norb)
         mat[diag, diag, :, :, :] += mu
 
@@ -920,63 +912,68 @@ class GreenInt(FLatDyn):
 
         return (self.crystal.nume - Ne)
 
-    def NumOfE(self, mu : np.float64):
-
-        if self.nodedict is None:
-            return self._num_of_e_from_g0inv(self._g0inv_cache, mu)
-
-        commk = self.nodedict["commk"]
-        rank = commk.Get_rank()
-        diff = None
-
-        if rank == 0:
-            diff = self._num_of_e_from_g0inv(self._g0inv_cache_root, mu)
-
-        return commk.bcast(diff, root=0)
+    def NumOfE(self, mu: np.float64):
+        return self._num_of_e_from_g0inv(self._g0inv_cache, mu)
 
     def SearchMu(self):
 
         logger.info("Finding chemical potential start")
-        mumin = self.dlr.omega[0]
-        mumax = self.dlr.omega[-1]
-        logger.info(f"minimum : {mumin}, maximum : {mumax}")
+        commk = None if self.nodedict is None else self.nodedict["commk"]
+        root = commk is None or commk.Get_rank() == 0
 
-        # Precompute G0^{-1} for vectorized NumOfE
+        # Precompute G0^{-1} and gather the k grid before the root runs Brent.
         norb = len(self.crystal.find)
-        g0 = self.gkfmu0  # (norb, norb, ns, nk, nfreq)
-        g0_batch = np.moveaxis(g0, (0, 1), (-2, -1))  # (..., norb, norb)
-        orig_shape = g0_batch.shape[:-2]
-        g0_flat = g0_batch.reshape(-1, norb, norb)
-        g0inv_flat = np.linalg.inv(g0_flat)
-        g0inv_batch = g0inv_flat.reshape(orig_shape + (norb, norb))
-        self._g0inv_cache = np.moveaxis(g0inv_batch, (-2, -1), (0, 1))  # (norb, norb, ns, nk, nfreq)
-        self._g0inv_cache_root = self._gather_global_k(self._g0inv_cache)
+        g0_batch = np.moveaxis(self.gkfmu0, (0, 1), (-2, -1))
+        g0inv_batch = np.linalg.inv(g0_batch.reshape(-1, norb, norb)).reshape(g0_batch.shape)
+        self._g0inv_cache = self._gather_global_k(np.moveaxis(g0inv_batch, (-2, -1), (0, 1)))
         self._tau_beta_cache = np.array([self._tau_beta], dtype=np.float64)
 
-        nmin = self.NumOfE(mumin)
-        nmax = self.NumOfE(mumax)
-        if (nmin < 0) or (nmax>0):
-            logger.error("Chemical potential is out of the bisection range")
-            logger.error(f"nmin : {nmin}, nmax : {nmax}")
-            sys.exit()
-        sol = scipy.optimize.brentq(self.NumOfE,mumin,mumax,xtol=1.0e-10)
-        self.mu = sol
+        diag = None
+        if self.sigmah is not None:
+            k_indices = self._kr_global_indices("kloc2glob", self.sigmah.shape[3])
+            if 0 in k_indices:
+                diag = np.real(np.diagonal(self.sigmah[:, :, 0, k_indices.index(0)]))
+            if commk is not None:
+                diags = commk.gather(diag, root=0)
+                if root:
+                    diag = next(d for d in diags if d is not None)
+
+        result = None
+        if root:
+            try:
+                shift_est = float(np.mean(diag)) if diag is not None else 0.0
+                shift_spread = float(np.max(np.abs(diag - shift_est))) if diag is not None else 0.0
+                mumin = self.dlr.omega[0] + shift_est - 1.5 * shift_spread
+                mumax = self.dlr.omega[-1] + shift_est + 1.5 * shift_spread
+                logger.info(f"minimum : {mumin}, maximum : {mumax}")
+
+                nmin, nmax = self.NumOfE(mumin), self.NumOfE(mumax)
+                for _ in range(3):
+                    if not (nmin < 0 or nmax > 0):
+                        break
+                    width = mumax - mumin
+                    mumin -= 0.5 * width
+                    mumax += 0.5 * width
+                    nmin, nmax = self.NumOfE(mumin), self.NumOfE(mumax)
+                if nmin < 0 or nmax > 0:
+                    raise ValueError(f"Chemical potential is out of the bisection range: nmin={nmin}, nmax={nmax}")
+                result = (scipy.optimize.brentq(self.NumOfE, mumin, mumax, xtol=1.0e-6), None)
+            except Exception as exc:
+                result = (None, exc)
+
+        self.mu, error = result if commk is None else commk.bcast(result, root=0)
+        del self._g0inv_cache, self._tau_beta_cache
+        if error is not None:
+            raise error
         logger.info("Finding chemical potential finish")
-
-        # Clean up caches
-        del self._g0inv_cache
-        if hasattr(self, "_g0inv_cache_root"):
-            del self._g0inv_cache_root
-        del self._tau_beta_cache
-
         self.UpdateMu()
         return None
-    
+
     def Save(self, fn: str, chem : bool = False):
 
         scalar_datasets = None
         if chem:
-            scalar_datasets = {"mu": np.real(self.mu + self.c)}
+            scalar_datasets = {"mu": np.real(self.mu)}
 
         save_distributed_dataset(
             hdf5file=self.hdf5file,

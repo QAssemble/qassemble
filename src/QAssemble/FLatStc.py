@@ -9,6 +9,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import scipy.linalg
 import scipy.optimize
+from scipy.integrate import trapezoid
 from mpi4py import MPI
 
 from .Crystal import Crystal
@@ -319,12 +320,12 @@ class FLatStc(object):
                 #         dos[iorb,js,ik] = eigvec[jorb,iorb,js,ik]*tempmat[jorb,js,ik]*tempmat2[jorb,iorb]
 
         logger.debug(
-            f"Integration gaussian : {np.trapz(self.Gaussian(energyrange,0),energyrange)}"
+            f"Integration gaussian : {trapezoid(self.Gaussian(energyrange,0),energyrange)}"
         )
         temp = 0
         for js in range(ns):
             for iorb in range(norb):
-                temp += np.trapz(dos[iorb, js], energyrange)
+                temp += trapezoid(dos[iorb, js], energyrange)
 
         logger.debug(f"Integration dos : {temp}")
         if plotoption:
@@ -1138,8 +1139,6 @@ class Hamiltonian(FLatStc):
         self.k = None
         self.r = None
         self.kmu0 = None
-        self.hkmu0eig = None
-        self.hkmu0eigdiag = None
         self.mu = 0
         self.hdf5file = hdf5file
         self.group = group
@@ -1186,36 +1185,23 @@ class Hamiltonian(FLatStc):
 
         return matout
 
-    def _gather_hkmu0_energy_diag(self) -> np.ndarray:
-
-        norb = len(self.crystal.find)
-        ns = self.crystal.ns
-        nk_global = self._nk_global()
-
-        diag_local = np.zeros((norb, ns, self.hkmu0eig.shape[3]), dtype=float)
-
-        for ik in range(self.hkmu0eig.shape[3]):
-            for js in range(ns):
-                diag_local[:, js, ik] = np.diag(self.hkmu0eig[:, :, js, ik])
-
+    def _gather_hkmu0(self):
         if self.nodedict is None:
-            return diag_local
+            return self.hkmu0, self.zmat
 
         commk = self.nodedict["commk"]
-        rank = commk.Get_rank()
-        idx_local = self._kr_global_indices("kloc2glob", diag_local.shape[2])
+        indices = self._kr_global_indices("kloc2glob", self.hkmu0.shape[3])
+        gathered = commk.gather((indices, self.hkmu0, self.zmat), root=0)
+        if commk.Get_rank() != 0:
+            return None, None
 
-        gathered_idx = commk.gather(idx_local, root=0)
-        gathered_diag = commk.gather(diag_local, root=0)
-
-        if rank != 0:
-            return None
-
-        diag_global = np.zeros((norb, ns, nk_global), dtype=float)
-        for idx_rank, diag_rank in zip(gathered_idx, gathered_diag):
-            diag_global[:, :, idx_rank] = diag_rank
-
-        return diag_global
+        shape = (*self.hkmu0.shape[:3], self._nk_global())
+        h = np.empty(shape, dtype=np.complex128, order="F")
+        z = np.empty_like(h)
+        for indices, hk, zk in gathered:
+            h[..., indices] = hk
+            z[..., indices] = zk
+        return h, z
 
     def CalMu0(self) -> np.ndarray:
 
@@ -1254,73 +1240,46 @@ class Hamiltonian(FLatStc):
                     block = tempmat[:, :, js, ik]
                     tempmat[:, :, js, ik] = dressing @ block @ dressing
 
-        self.hkmu0 = np.array(tempmat, dtype=np.complex128, copy=True)
-        self.hkmu0eig = self.Diagonalize(self.hkmu0)
-        self.hkmu0eigdiag = self._gather_hkmu0_energy_diag()
+        self.zmat = self.z if self.z is not None else self.ChemEmbedding(1.0)
+        self.hkmu0 = np.array(tempmat, dtype=np.complex128, order="F", copy=True)
         return None
 
     def NumOfE(self, mu: float) -> np.ndarray:
 
         norb = len(self.crystal.find)
         ns = self.crystal.ns
-        nk_global = self._nk_global()
-        N = self.crystal.nume
+        nk = self._nk_global()
+        h, z = (self.hkmu0, self.zmat) if self.nodedict is None else self._hkmu0_on_root
+        energy = self.Diagonalize(h - mu * z)
 
-        if self.nodedict is None:
-            energy = self.hkmu0eigdiag
-            Ne = 0.0
-            for ik in range(nk_global):
-                for js in range(ns):
-                    for iorb in range(norb):
-                        Ne += 1 / (1 + np.exp((energy[iorb, js, ik] - mu) * self.beta))
-
-            Ne /= nk_global
-            return N - Ne
-
-        commk = self.nodedict["commk"]
-        rank = commk.Get_rank()
-        diff = None
-
-        if rank == 0:
-            energy = self.hkmu0eigdiag
-            Ne = 0.0
-            for ik in range(nk_global):
-                for js in range(ns):
-                    for iorb in range(norb):
-                        Ne += 1 / (1 + np.exp((energy[iorb, js, ik] - mu) * self.beta))
-
-            Ne /= nk_global
-            diff = N - Ne
-
-        return commk.bcast(diff, root=0)
+        Ne = 0
+        for ik in range(nk):
+            for js in range(ns):
+                for iorb in range(norb):
+                    Ne += 1 / (1 + np.exp(energy[iorb, iorb, js, ik] * self.beta))
+        return self.crystal.nume - Ne / nk
 
     def SearchMu(self):
 
-        if self.nodedict is None:
-            energy = self.hkmu0eigdiag
-            mumin = float(energy.min()) - 1000
-            mumax = float(energy.max()) + 1000
-        else:
-            commk = self.nodedict["commk"]
-            rank = commk.Get_rank()
-            mumin = None
-            mumax = None
+        commk = None if self.nodedict is None else self.nodedict["commk"]
+        self._hkmu0_on_root = self._gather_hkmu0()
+        result = None
+        if commk is None or commk.Get_rank() == 0:
+            try:
+                energy = self.Diagonalize(self._hkmu0_on_root[0])
+                mumin = energy[0, 0].min() - 1000
+                mumax = energy[-1, -1].max() + 1000
+                nmin, nmax = self.NumOfE(mumin), self.NumOfE(mumax)
+                if nmin < 0 or nmax > 0:
+                    raise ValueError("Chemical potential is out of the bisection range")
+                result = (scipy.optimize.brentq(self.NumOfE, mumin, mumax), None)
+            except Exception as exc:
+                result = (None, exc)
 
-            if rank == 0:
-                energy = self.hkmu0eigdiag
-                mumin = float(energy.min()) - 1000
-                mumax = float(energy.max()) + 1000
-
-            mumin = commk.bcast(mumin, root=0)
-            mumax = commk.bcast(mumax, root=0)
-
-        nmin = self.NumOfE(mumin)
-        nmax = self.NumOfE(mumax)
-        if (nmin < 0) or (nmax > 0):
-            logger.error("Chemical potential is out of the bisection range")
-            sys.exit()
-        self.mu = scipy.optimize.brentq(self.NumOfE, mumin, mumax, xtol=1.0e-10)
-
+        self.mu, error = result if commk is None else commk.bcast(result, root=0)
+        del self._hkmu0_on_root
+        if error is not None:
+            raise error
         self.UpdateMu()
         return None
 
@@ -1364,9 +1323,7 @@ class Hamiltonian(FLatStc):
 
     def UpdateMu(self) -> np.ndarray:
 
-        chem = self.ChemEmbedding(self.mu)
-
-        ham = self.hkmu0 - chem
+        ham = self.hkmu0 - self.mu * self.zmat
         hamr = self.K2R(ham)
         self.k = ham
         self.r = hamr

@@ -84,7 +84,8 @@ class FPathDyn(object):
         self.dlr = dlr
         self.flatdyn = FLatDyn(self.crystal, self.dlr)
         if (kpath is not None) and (nk is not None):
-            self.kpath = self.crystal.Kpath(kpath=kpath, nk=nk)
+            self.crystal.Kpath(kpath=kpath, nk=nk)
+            self.kpath = self.crystal.kpath
         self.k = None
         self.hdf5file = hdf5file
 
@@ -92,7 +93,7 @@ class FPathDyn(object):
             if obj.__class__.__name__ == "GreenInt":
                 self.k = self.KArb(obj.rf, kpoint=self.kpath)
             elif obj.__class__.__name__ == "GreenBare":
-                self.k = self.KArb(obj.g0rf, kpoint=self.kpath)
+                self.k = self.KArb(obj.rf, kpoint=self.kpath)
             elif obj.__class__.__name__ == "SigmaGWC":
                 self.k = self.R2K(matr=obj.rf, kpoint=self.kpath)
 
