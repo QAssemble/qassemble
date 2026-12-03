@@ -299,6 +299,7 @@ class BLocDyn(object):
         method: str = "pulay",
         npulay: int = 5,
         key=None,
+        seed: np.ndarray = None,
     ) -> np.ndarray:
         if iter is None:
             iter = getattr(self, "iteration", None)
@@ -315,6 +316,7 @@ class BLocDyn(object):
             method=method,
             npulay=npulay,
             mixer=self.mixer,
+            seed=seed,
         )
 
     def _resolve_equiv_matrix(self, imp=None, key=None) -> np.ndarray:
@@ -1341,7 +1343,7 @@ class PImp(BLocDyn):
 
         return None
 
-    def Mixing(self) -> None:
+    def Mixing(self, seed: np.ndarray = None) -> None:
         self.f = super().Mixing(
             iter=self.iteration,
             mix=float(self.control["mix"]),
@@ -1350,6 +1352,7 @@ class PImp(BLocDyn):
             method=self.control["mixing_method"],
             npulay=int(self.control["npulay"]),
             key=self.key,
+            seed=seed,
         )
         # Cal already projected the input: FullGWEDMFT runs pimpbrd before
         # comembedmixwrite/compulay and does not re-project the mixed result.

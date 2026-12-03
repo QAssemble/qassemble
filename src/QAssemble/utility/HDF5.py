@@ -176,8 +176,9 @@ class IO:
         method: str,
         npulay: int,
         mixer,
+        seed=None,
     ) -> np.ndarray:
-        """Mix one component using HDF5 as the source of persisted history."""
+        """Mix using persisted history or an explicit first-iteration seed."""
         if hdf5file is None:
             raise ValueError("MixComponent requires hdf5file")
         if group is None:
@@ -207,6 +208,14 @@ class IO:
 
         fnew = IO._as_mixing_array(component, value)
         shape = tuple(fnew.shape)
+        initial = fnew
+        if int(iter) == 1 and seed is not None:
+            fold = IO._as_mixing_array(f"{component} seed", seed)
+            if fold.shape != shape:
+                raise ValueError(
+                    f"{component} seed shape mismatch: expected {shape}, got {fold.shape}"
+                )
+            initial = mixer(method="linear", mix=float(mix), fnew=fnew, fold=fold)
 
         # After the first iteration the file must already hold the mixing
         # history.  Mode "a" would otherwise create an empty one and every call
@@ -234,6 +243,11 @@ class IO:
                         f"'last' in {hdf5file!r}; resetting history and passing "
                         f"the input through UNMIXED"
                     )
+                elif seed is not None:
+                    logger.info(
+                        f"[mixing] {key}/{component} iter=1: seeded linear "
+                        f"mix={float(mix)} applied; history reset"
+                    )
                 else:
                     logger.info(
                         f"[mixing] {key}/{component} iter=1: history reset "
@@ -247,8 +261,8 @@ class IO:
                     num_history=0,
                     next_slot=0,
                 )
-                IO._write_mixing_last(comp_group, fnew, iter, npulay)
-                return fnew.copy(order="F")
+                IO._write_mixing_last(comp_group, initial, iter, npulay)
+                return initial.copy(order="F")
 
             stored_shape = tuple(int(x) for x in comp_group.attrs.get("shape", []))
             if stored_shape and stored_shape != shape:

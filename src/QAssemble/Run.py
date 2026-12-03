@@ -102,6 +102,7 @@ class Run:
         control["run"]["mode"]   = ini.get("Mode", "FromScratch")
         mixing_method = ini.get("MixingMethod", "pulay")
         project_first = self._as_bool(ini.get("BWeissProjectFirst", False))
+        consistent_seed = self._as_bool(ini.get("GWEDMFTConsistentSeed", False))
         if project_first and str(mixing_method).lower() != "linear":
             raise ValueError("BWeissProjectFirst requires MixingMethod='linear'")
 
@@ -203,6 +204,8 @@ class Run:
         control["run"]["u_off_zero"] = control["run"]["UOffZero"]
         control["run"]["BWeissProjectFirst"] = project_first
         control["run"]["bweiss_project_first"] = project_first
+        control["run"]["GWEDMFTConsistentSeed"] = consistent_seed
+        control["run"]["gwedmft_consistent_seed"] = consistent_seed
         control["run"]["SigImpGuardMode"] = str(
             ini.get("SigImpGuardMode", "fallback_previous")
         ).lower()

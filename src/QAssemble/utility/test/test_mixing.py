@@ -17,6 +17,7 @@ def _mix_component(
     component="x",
     value=None,
     group="calc",
+    seed=None,
 ):
     return IO.MixComponent(
         hdf5file=str(path),
@@ -29,6 +30,7 @@ def _mix_component(
         method=method,
         npulay=npulay,
         mixer=Mixing(),
+        seed=seed,
     )
 
 
@@ -172,6 +174,60 @@ def test_iter_one_resets_existing_component_history(tmp_path):
         assert comp.attrs["num_history"] == 0
         np.testing.assert_allclose(comp["last"][()], [7.0])
         assert list(comp["input_history"].keys()) == []
+
+
+def test_hdf5_seeded_linear_mixing_uses_seed_and_stores_last(tmp_path):
+    path = tmp_path / "mix.h5"
+    seed = np.asarray([2.0, -4.0])
+    fresh = np.asarray([8.0, 6.0])
+
+    mixed = IO.MixComponent(
+        hdf5file=str(path), group="calc", key="1", component="pimp",
+        value=fresh, iter=1, mix=0.1, method="linear", npulay=5,
+        mixer=Mixing(), seed=seed,
+    )
+
+    np.testing.assert_allclose(mixed, 0.1 * fresh + 0.9 * seed)
+    with h5py.File(path, "r") as handle:
+        comp = handle["calc/Mixing/1/pimp"]
+        np.testing.assert_allclose(comp["last"][()], mixed)
+        assert comp.attrs["num_history"] == 0
+
+
+def test_hdf5_seeded_pulay_mixing_uses_mixed_seed_as_next_fold(tmp_path):
+    path = tmp_path / "mix.h5"
+    seed = np.asarray([2.0, -4.0])
+    first = np.asarray([8.0, 6.0])
+    seeded = 0.1 * first + 0.9 * seed
+
+    mixed1 = _mix_component(
+        path, method="pulay", iter=1, mix=0.1, key="1", component="pimp",
+        value=first, group="calc", seed=seed,
+    )
+    with h5py.File(path, "r") as handle:
+        assert handle["calc/Mixing/1/pimp"].attrs["num_history"] == 0
+
+    mixed2 = _mix_component(
+        path, method="pulay", iter=2, mix=0.1, key="1", component="pimp",
+        value=np.asarray([10.0, 2.0]), group="calc",
+    )
+
+    np.testing.assert_allclose(mixed1, seeded)
+    np.testing.assert_allclose(mixed2, 0.1 * np.asarray([10.0, 2.0]) + 0.9 * seeded)
+    with h5py.File(path, "r") as handle:
+        comp = handle["calc/Mixing/1/pimp"]
+        assert comp.attrs["num_history"] == 1
+        np.testing.assert_allclose(comp["input_history"]["0"][()], seeded)
+        np.testing.assert_allclose(comp["last"][()], mixed2)
+
+
+def test_hdf5_seeded_mixing_rejects_shape_mismatch(tmp_path):
+    with pytest.raises(ValueError, match="seed.*shape"):
+        IO.MixComponent(
+            hdf5file=str(tmp_path / "mix.h5"), group="calc", key="1",
+            component="pimp", value=np.asarray([1.0]), iter=1, mix=0.1,
+            method="linear", npulay=5, mixer=Mixing(), seed=np.zeros(2),
+        )
 
 
 def test_hdf5_mixing_rejects_shape_mismatch(tmp_path):

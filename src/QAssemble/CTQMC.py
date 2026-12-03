@@ -688,6 +688,31 @@ class CTQMC(object):
 
         return None
     
+    def _mix_pimp(self, iter):
+        seed = None
+        if (
+            iter == 1
+            and self.control.get("method") == "gw+edmft"
+            and self._control_bool("GWEDMFTConsistentSeed", "gwedmft_consistent_seed")
+        ):
+            seed = self.bweiss.p
+        if seed is None:
+            self.pimp.Mixing()
+            return
+
+        value = self.pimp.f
+        if seed.shape != value.shape or seed.dtype != value.dtype:
+            raise ValueError(
+                "PImp seed shape/dtype mismatch: "
+                f"got {seed.shape}/{seed.dtype}, expected {value.shape}/{value.dtype}"
+            )
+        nodes = self.pimp.dlr.nu
+        if seed.shape[-1] != len(nodes) or not np.array_equal(self.bweiss.dlr.nu, nodes):
+            raise ValueError("PImp seed DLR nodes do not match PImp.f")
+
+        self.pimp.Mixing(seed=seed)
+        self.pimp.Save(f"pimp.0.{self.key}", obj=seed, scf=False)
+
     def PostProcessing(self, iter): 
 
         key = self.key
@@ -828,7 +853,7 @@ class CTQMC(object):
                     group=self.group,
                     iteration=iter,
                 )
-                self.pimp.Mixing()
+                self._mix_pimp(iter)
                 self.wimp = WImp(
                     crystal=self.crystal,
                     dlr=self.dlr,

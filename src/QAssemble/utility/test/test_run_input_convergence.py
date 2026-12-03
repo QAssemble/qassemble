@@ -100,6 +100,22 @@ def test_input_bweiss_project_first(monkeypatch, tmp_path, extra, expected):
     assert runner.control["run"]["bweiss_project_first"] is expected
 
 
+@pytest.mark.parametrize("extra,expected", [
+    ("", False),
+    ("'GWEDMFTConsistentSeed': True,", True),
+    ("'GWEDMFTConsistentSeed': False,", False),
+    ("'GWEDMFTConsistentSeed': 'true',", True),
+    ("'GWEDMFTConsistentSeed': 'false',", False),
+])
+def test_input_gwedmft_consistent_seed(monkeypatch, tmp_path, extra, expected):
+    monkeypatch.chdir(tmp_path)
+    _write_minimal_input(tmp_path / "input.ini", extra)
+    runner = object.__new__(Run)
+    runner.ReadInput()
+    assert runner.control["run"]["GWEDMFTConsistentSeed"] is expected
+    assert runner.control["run"]["gwedmft_consistent_seed"] is expected
+
+
 @pytest.mark.parametrize("mixing", ["", "'MixingMethod': 'pulay',"])
 def test_input_bweiss_project_first_requires_linear_mixing(
     monkeypatch, tmp_path, mixing

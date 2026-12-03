@@ -944,6 +944,10 @@ class CorrelationFunction(object):
         uoffzero = bool(self.control["run"].get("UOffZero", False))
         hdf5file = self.hdf5path
         group = "gwedmft"
+        run = self.control["run"]
+        consistent_seed = run.get(
+            "GWEDMFTConsistentSeed", run.get("gwedmft_consistent_seed", False)
+        )
 
         config = self.control.get("impurity", self.control.get("gwedmft", {}))
         impdict = config.get("impdict", config.get("ImpDict"))
@@ -972,12 +976,15 @@ class CorrelationFunction(object):
                     )
                 if group in handle:
                     IO.CheckBasisFingerprint(handle, group, self.dlr)
+        resume = (IO.LastCompleteIteration(hdf5file, group, problem_keys, itermax)
+                  if mode in ("Auto", "Restart") else 0)
         with h5py.File(hdf5file, "a") as handle:
             if mode not in ("Auto", "Restart") or group not in handle:
                 IO.WriteBasisFingerprint(handle, group, self.dlr)
-            handle.require_group(group).attrs["static_convention"] = 4
-        resume = (IO.LastCompleteIteration(hdf5file, group, problem_keys, itermax)
-                  if mode in ("Auto", "Restart") else 0)
+            attrs = handle.require_group(group).attrs
+            attrs["static_convention"] = 4
+            if not resume:
+                attrs["gwedmft_consistent_seed"] = bool(consistent_seed)
         if mode in ("Auto", "Restart"):
             logger.info("[GW+EDMFT] resume iteration=%d", resume)
             if resume:
@@ -1074,6 +1081,15 @@ class CorrelationFunction(object):
             if not np.isfinite(green.mu):
                 raise RuntimeError(f"GW+EDMFT non-finite pre-run mu={green.mu}")
             green.Save("gkf")
+            if consistent_seed:
+                p_seed_lattice = P(
+                    crystal=self.crystal, dlr=self.dlr, green=green.rt,
+                    hdf5file=hdf5file, group=group, iteration=0,
+                )
+                p_seed_lattice.Save("p_seed.kf")
+                polc.GWContribution(p_seed_lattice)
+                polc()
+                del p_seed_lattice
             wlat = W(
                 crystal=self.crystal, dlr=self.dlr, pol=polc.kf,
                 vbare=self.vbare, c=self.c, hdf5file=hdf5file,
@@ -1291,8 +1307,8 @@ class CorrelationFunction(object):
                 hf_loc_result.sigh.Save("sighloc_bare")
                 dc_h.Save("sighloc")
                 if iteration == 1:
-                    # G^(0) carries no impurity embedding and no lattice GW correlation
-                    # (pre-run W = V), so the first bath removes nothing dynamic.
+                    # G^(0) was built with bare W=V before updating W, so the
+                    # first bath removes no dynamic self-energy.
                     # dc_c is still embedded into G^(1) below.
                     bath_h, bath_f, bath_c = dc_h.hloc, dc_f, np.zeros_like(dc_c)
                     bath_dc_f = dc_f

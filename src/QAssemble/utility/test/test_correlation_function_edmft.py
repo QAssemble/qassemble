@@ -1003,6 +1003,38 @@ def test_gwedmft_composes_gw_dc_and_impurity_without_quantity_dicts(monkeypatch,
     assert corr.pol is polc and corr.sigc is sigc
     assert not any(name.endswith("_by_key") for name in vars(corr))
 
+
+def test_gwedmft_consistent_seed_rebuilds_pre_run_w_from_hf_green(
+    monkeypatch, tmp_path
+):
+    stack = _install_fake_edmft_stack(monkeypatch)
+    corr = _edmft_correlation_object(stack.cf_mod, tmp_path, nscf=1)
+    corr.control["run"]["GWEDMFTConsistentSeed"] = True
+    seeds = []
+
+    class FakeP:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+            self.kf = np.asarray([55.0])
+            seeds.append(self)
+
+        def Save(self, name):
+            self.saved = name
+
+    monkeypatch.setattr(stack.cf_mod, "P", FakeP)
+
+    corr.GWEDMFT()
+
+    assert len(seeds) == 1
+    seed = seeds[0]
+    np.testing.assert_array_equal(
+        seed.kwargs["green"], stack.G.instances[2].rt
+    )
+    assert seed.kwargs["iteration"] == 0
+    assert seed.saved == "p_seed.kf"
+    np.testing.assert_array_equal(stack.PolC.instances[0].gw.kf, seed.kf)
+    assert stack.W.instances[1].kwargs["pol"] is stack.PolC.instances[0].kf
+
 @pytest.mark.parametrize("uoffzero", [False, True])
 def test_gwedmft_passes_uoffzero_to_bosonic_dc_and_bweiss(monkeypatch, tmp_path, uoffzero):
     stack = _install_fake_edmft_stack(monkeypatch)

@@ -221,6 +221,44 @@ def test_preprocessing_static_bath_skips_bweiss_mixing(monkeypatch, tmp_path):
     assert events == []
 
 
+@pytest.mark.parametrize(
+    "control,iteration,expected_seed",
+    [
+        ({"method": "gw+edmft", "GWEDMFTConsistentSeed": True}, 1, True),
+        ({"method": "gw+edmft", "GWEDMFTConsistentSeed": False}, 1, False),
+        ({"method": "gw+edmft", "GWEDMFTConsistentSeed": True}, 2, False),
+        ({"method": "edmft", "GWEDMFTConsistentSeed": True}, 1, False),
+    ],
+)
+def test_ctqmc_pimp_seed_is_only_used_for_opted_in_first_gwedmft_iteration(
+    tmp_path, control, iteration, expected_seed
+):
+    ctqmc = object.__new__(CTQMC)
+    seed = np.ones((1, 1, 1, 1, 2), dtype=np.complex128)
+    calls = []
+    saves = []
+    ctqmc.key = "1"
+    ctqmc.control = control
+    ctqmc.bweiss = SimpleNamespace(
+        p=seed,
+        dlr=SimpleNamespace(nu=np.asarray([0.0, 2.0])),
+    )
+    ctqmc.pimp = SimpleNamespace(
+        f=np.zeros_like(seed),
+        dlr=SimpleNamespace(nu=np.asarray([0.0, 2.0])),
+        Mixing=lambda **kwargs: calls.append(kwargs),
+        Save=lambda *args, **kwargs: saves.append((args, kwargs)),
+    )
+
+    ctqmc._mix_pimp(iteration)
+
+    assert calls == ([{"seed": seed}] if expected_seed else [{}])
+    if expected_seed:
+        assert saves == [(("pimp.0.1",), {"obj": seed, "scf": False})]
+    else:
+        assert saves == []
+
+
 def test_hybridization_tail_guard_rejects_nondecaying_constant():
     omega = np.arange(1.0, 33.0, 2.0)
     iw = 1j * omega
