@@ -1,5 +1,7 @@
 """Console entry point for launching a QAssemble calculation."""
 import argparse
+import sys
+import traceback
 import warnings
 
 from mpi4py import MPI
@@ -43,7 +45,15 @@ def main(argv=None):
     if error is not None:
         raise error
     logger.info("Calculation Start")
-    Run(input_file=args.input_file)
+    try:
+        Run(input_file=args.input_file)
+    except Exception:
+        if comm is not None and comm.Get_size() > 1:
+            print(f"MPI rank {rank} failed:", file=sys.stderr)
+            traceback.print_exc(file=sys.stderr)
+            sys.stderr.flush()
+            comm.Abort(1)
+        raise
     logger.info("Calculation Finish")
 
 

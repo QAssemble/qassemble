@@ -1,8 +1,6 @@
 from mpi4py import MPI
-import sys
+from math import prod
 import numpy as np
-# from MPI import IsMPI as MPIFunction
-from .Common import Common
 from .FFT import FFT
 
 class MPIManager(object):
@@ -18,13 +16,6 @@ class MPIManager(object):
         if (self.rank == 0):
             print("Parallelization with MPI Start")
 
-        required = MPI.THREAD_MULTIPLE
-        provided = MPI.Query_thread()
-        if provided < required:
-            if self.rank == 0:
-                print("MPI does not support THREAD_MULTIPLE")
-            sys.exit(1)
-
         self.mpidict = {}
 
     def Query(self, **kwargs):
@@ -37,23 +28,19 @@ class MPIManager(object):
         nboson = kwargs['nboson']
         shape = kwargs['shape']
 
+        if nprock * nprocf != self.size:
+            raise ValueError(f"nprock*nprocf = {nprock*nprocf} must equal MPI world size {self.size}")
+
         if (nk, nfermion, nboson, nprock, nprocf) in self.mpidict:
             return self.mpidict[(nk, nfermion, nboson, nprock, nprocf)]
         else:
             nodedict = {}
 
-            if (nprock * nprocf != self.size):
-                if self.rank == 0:
-                    errmsg = f"Error: nprock*nprocf = {nprock*nprocf}, but world size = {self.size}"
-                    print(errmsg)
-                    raise ValueError("nprock*nprocf must equal MPI world size")
-            # ftemp = np.arange(nf)
             fermiontemp = np.arange(nfermion)
             fchunk = np.array_split(fermiontemp, nprocf)
             submatrixfermion = [(chunk[0], chunk[-1]+1) for chunk in fchunk]
             nodedict['submatrixfermion'] = submatrixfermion
             floc = self.mf.FTLocalGlobal(submatrixfermion)
-            self.mf.floc = floc
             
             
             bosontemp = np.arange(nboson)
@@ -61,7 +48,6 @@ class MPIManager(object):
             submatrixboson = [(chunk[0], chunk[-1]+1) for chunk in bosonchunk]
             nodedict['submatrixboson'] = submatrixboson
             bloc = self.mf.FTLocalGlobal(submatrixboson)
-            self.mf.bloc = bloc
 
             kidx = self.rank // nprock
             fidx = self.rank % nprock
@@ -76,13 +62,8 @@ class MPIManager(object):
 
             klocal = self.mf.KRCompositeIndex(self.fft.slicef)
             rlocal = self.mf.KRCompositeIndex(self.fft.sliceb)
-            self.mf.kloc = klocal
-            self.mf.rloc = rlocal
-            # print(klocal)
             kloc2glob = self.mf.KRLocalGlobal(commk, klocal, shape)
             rloc2glob = self.mf.KRLocalGlobal(commk, rlocal, shape)
-            self.mf.kloc2glob = kloc2glob
-            self.mf.rloc2glob = rloc2glob
 
             # Store communicators
             nodedict['commk'] = commk
@@ -115,17 +96,6 @@ class MPIManager(object):
 
 class MPIFunction():
 
-
-    def __init__(self):
-
-        self.floc = {}
-        self.bloc = {}
-        self.kloc = {}
-        self.rloc = {}
-        self.kloc2glob = {}
-        self.rloc2glob = {}
-
-
     def FTLocalGlobal(self, submatrix):
         
         floc = {}
@@ -139,19 +109,6 @@ class MPIFunction():
                 i += 1
         
         return floc
-
-    def FTGlobal2Local(self, idx : int, loc_dict : dict) -> list:
-
-        for key, val in loc_dict.items():
-            for key2, val2 in val.items():
-                if (val2 == idx):
-                    return [key, key2]
-
-    def FTLocal2Global(self, loc_list : list, loc_dict : dict) -> int:
-
-        rank, loc_idx = loc_list
-
-        return loc_dict[rank][loc_idx]
 
     def KRCompositeIndex(self, local_slice):
 
@@ -174,18 +131,13 @@ class MPIFunction():
         return idx
 
     def KRLocalGlobal(self, comm : MPI.COMM_WORLD, local_slice, shape):
-
-        map = {}
-        
-        kidx = Common.KIdx2KVec(shape)
-
+        mapping = {}
         for irank in range(comm.Get_size()):
-            map[irank] = {}
-            for key, val in local_slice[irank].items():
-                idx = Common.KVec2KIdx(val, kidx)
-                map[irank][key] = idx
-
-        return map
+            box = local_slice[irank]
+            coords = np.asarray(list(box.values()), dtype=np.intp).reshape(-1, 3)
+            indices = np.ravel_multi_index(coords.T, shape, order='F')
+            mapping[irank] = dict(zip(box, indices.tolist()))
+        return mapping
 
     def KRGlobal2Local(self, kidx : int, klocal2global : dict):
 
@@ -199,14 +151,6 @@ class MPIFunction():
         rank, local_index = klist
 
         return [rank, kloc[rank][local_index]]
-
-    def KRList2Local(self, klist : list, kloc : dict) -> list:
-
-        rank, k3d = klist
-
-        for key, val in kloc[rank].items():
-            if (k3d == val):
-                return [rank, key]
 
     def KRLocal2List(self, klist : list, kloc : dict) -> list:
 
@@ -224,98 +168,14 @@ class MPIFunction():
         return tuple(coords.min(axis=0))
 
     def KRIdx2Vec(self, rank, matin : np.ndarray, kloc : dict, localshapef : dict) -> np.ndarray:
-
-        (nkx, nky, nkz) = localshapef[rank]
-
-        if (len(matin) != nkx*nky*nkz):
-            print(self.KRIdx2Vec.__name__)
-            print("Input array is wrong. Check the array dimension")
-            print(matin.shape, nkx, nky, nkz)
-            sys.exit()
-
-        matout = np.zeros((nkx, nky, nkz), dtype=np.complex128)
-        (x0, y0, z0) = self.KRLocalOffset(rank, kloc)
-
-        for ik in range(nkx*nky*nkz):
-            _, [ikx, iky, ikz] = self.KRLocal2List([rank, ik], kloc)
-            ikx -= x0
-            iky -= y0
-            ikz -= z0
-
-            if not (0 <= ikx < nkx and 0 <= iky < nky and 0 <= ikz < nkz):
-                raise IndexError(
-                    f"Local k/r index {(ikx + x0, iky + y0, ikz + z0)} is outside "
-                    f"rank {rank} local shape {(nkx, nky, nkz)} with offset {(x0, y0, z0)}."
-                )
-
-            matout[ikx, iky, ikz] = matin[ik]
-
-        return matout
+        shape = localshapef[rank]
+        size = prod(shape)
+        if matin.shape != (size,):
+            raise ValueError(f"KRIdx2Vec rank {rank}: expected a vector of length {size}, got {matin.shape}")
+        return np.asarray(matin, dtype=np.complex128).reshape(shape, order='F')
 
     def KRVec2Idx(self, rank, matin : np.ndarray, kloc : dict) -> np.ndarray:
-
-        (nkx, nky, nkz) = matin.shape
-
-        if (nkx*nky*nkz != len(kloc[rank])):
-            print(self.KRVec2Idx.__name__)
-            print("Input array is wrong. Check the array dimension")
-            print(matin.shape, nkx, nky, nkz)
-            sys.exit()
-
-        matout = np.zeros((nkx*nky*nkz), dtype=np.complex128)
-        (x0, y0, z0) = self.KRLocalOffset(rank, kloc)
-
-        for ik in range(nkx*nky*nkz):
-            _, [ikx, iky, ikz] = self.KRLocal2List([rank, ik], kloc)
-            matout[ik] = matin[ikx - x0, iky - y0, ikz - z0]
-
-        return matout
-
-    def FTAllReduce(self, comm : MPI.COMM_WORLD, matin : np.ndarray, ndim : int, loc_dict : dict) -> np.ndarray:
-
-        nloc = matin.shape[0]
-
-        tempmat = np.zeros((ndim), dtype=np.complex128)
-        matout = np.zeros((ndim), dtype=np.complex128)
-
-        for i in range(nloc):
-            idx = self.FTLocal2Global([comm.Get_rank(), i], loc_dict)
-            tempmat[idx] = matin[i]
-
-        comm.Allreduce(tempmat, matout, op=MPI.SUM)
-
-        return matout
-
-    def KRAllReduce(self, comm : MPI.COMM_WORLD, matin : np.ndarray, ndim : int, loc_dict : dict) -> np.ndarray:
-
-
-        nloc = matin.shape[0]
-
-        tempmat = np.zeros((ndim), dtype=np.complex128)
-        matout = np.zeros((ndim), dtype=np.complex128)
-
-        for i in range(nloc):
-            idx = self.KRLocal2Global([comm.Get_rank(), i], loc_dict)
-            tempmat[idx] = matin[i]
-
-        comm.Allreduce(tempmat, matout, op=MPI.SUM)
-
-        return matout
-
-    def SliceArrayK(self, A : np.ndarray, rank : int) -> np.ndarray:
-
-        loc_idx = self.kloc2glob[rank].values()
-
-        return A[loc_idx]
-
-    def SliceArrayR(self, A : np.ndarray, rank : int) -> np.ndarray:
-
-        loc_idx = self.rloc2glob[rank].values()
-
-        return A[loc_idx]
-
-    def SliceArrayTau(self, A : np.ndarray, rank : int) -> np.ndarray:
-
-        loc_idx = self.bloc[rank].values()
-
-        return A[loc_idx]
+        size = len(kloc[rank])
+        if matin.ndim != 3 or matin.size != size:
+            raise ValueError(f"KRVec2Idx rank {rank}: expected a 3D box of size {size}, got {matin.shape}")
+        return np.asarray(matin, dtype=np.complex128).reshape(-1, order='F')
