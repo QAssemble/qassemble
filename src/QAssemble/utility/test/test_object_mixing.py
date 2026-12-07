@@ -187,7 +187,7 @@ def test_save_requires_iteration_when_scf_true(tmp_path):
         obj.Save("sigh")
 
 
-def test_sighimp_mixing_assigns_h_and_s(tmp_path):
+def test_generic_sighimp_mixing_method_remains_available(tmp_path):
     path = tmp_path / "mix.h5"
     obj = object.__new__(SigHImp)
     _seed_common(obj, path)
@@ -205,14 +205,7 @@ def test_sighimp_mixing_assigns_h_and_s(tmp_path):
         np.testing.assert_allclose(handle["calc/Mixing/1/sighimp/last"][()], [1.0])
 
 
-def test_sigfimp_mixing_rederives_instead_of_mixing(tmp_path):
-    """SigF carries no mixing history of its own.
-
-    ``SigFImp.Mixing`` re-runs ``Cal`` so that ``s = hf - sigh`` is recomputed
-    from the already-mixed SigH.  Mixing it independently would break
-    ``SigH + SigF == hf`` by one iteration of lag; see the method docstring and
-    test_sighimp_sigfimp_hf_identity.py.
-    """
+def test_local_method_sigfimp_uses_its_own_mixing_history(tmp_path):
     path = tmp_path / "mix.h5"
     obj = object.__new__(SigFImp)
     _seed_common(obj, path)
@@ -221,30 +214,19 @@ def test_sigfimp_mixing_rederives_instead_of_mixing(tmp_path):
     obj.sigma_in = np.asarray([4.0], dtype=np.complex128)
     obj.sigh = np.asarray([1.0], dtype=np.complex128)
     obj.hf = None
-    # Seeded so an independent mix would have a finite value to blend and would
-    # therefore succeed; the assertions below are what must reject it.
-    obj.s = np.asarray([0.0], dtype=np.complex128)
+    obj.control["method"] = "dmft"
+    obj.s = np.asarray([3.0], dtype=np.complex128)
 
     assert obj.Mixing() is None
-    # s is the algebraic complement of sigh, not a blend with any history.
     np.testing.assert_allclose(obj.s, [3.0])
 
-    # At iter > 1 an independent mix would blend against stored history.  The
-    # control dict and hdf5file are fully populated, so that path would succeed
-    # if it were still taken -- these assertions are what reject it.
     obj.iteration = 2
+    obj.s = np.asarray([1.0], dtype=np.complex128)
     assert obj.Mixing() is None
-    np.testing.assert_allclose(obj.s, [3.0])
-
-    # Changing the mixed sigh propagates in full: under the 0.5 linear mix
-    # seeded above only half of it would land.
-    obj.sigh = np.asarray([2.5], dtype=np.complex128)
-    assert obj.Mixing() is None
-    np.testing.assert_allclose(obj.s, [1.5])
-
-    # No sigfimp mixing history was ever created -- the re-derivation never
-    # touches HDF5, so the file itself is never even opened for writing.
-    assert not path.exists()
+    np.testing.assert_allclose(obj.s, [2.0])
+    with h5py.File(path, "r") as handle:
+        np.testing.assert_allclose(handle["calc/Mixing/1/sigfimp/last"][()], [2.0])
+        assert "calc/Mixing/1/sighimp" not in handle
 
 
 def test_sigcimp_mixing_assigns_f_and_uniform_grid(tmp_path):

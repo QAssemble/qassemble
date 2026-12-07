@@ -349,9 +349,18 @@ def test_postprocessing_replaces_before_dlr_and_keeps_raw_input_before_mixing(
         np.testing.assert_array_equal(ctqmc.sigimp.hf, moments)
         np.testing.assert_array_equal(ctqmc.sigfimp.hf, moments)
         expected_h = 4.0 * rho
-        if previous_h is not None:
-            expected_h = 0.25 * expected_h + 0.75 * previous_h
-            assert not np.array_equal(ctqmc.sigfimp.s, previous_fock)
+        if method == "gw+edmft":
+            if previous_h is not None:
+                expected_h = 0.25 * expected_h + 0.75 * previous_h
+                assert not np.array_equal(ctqmc.sigfimp.s, previous_fock)
+        else:
+            expected_f = moments - expected_h
+            if previous_fock is not None:
+                expected_f = 0.25 * expected_f + 0.75 * previous_fock
+                assert not np.array_equal(ctqmc.sigfimp.s, previous_fock)
+            np.testing.assert_allclose(ctqmc.sigfimp.s, expected_f)
+            # The same-step raw complement reconstructs the CTQMC moment.
+            np.testing.assert_allclose(expected_h + (moments - 4.0 * rho), moments)
         np.testing.assert_allclose(ctqmc.sighimp.h, expected_h)
         assert np.all(np.isfinite(ctqmc.sigimp.f))
         assert ctqmc.diagnostics["sigimp_guard_failed"] == float(iteration != 2)

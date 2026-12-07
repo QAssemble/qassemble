@@ -11,6 +11,7 @@ from .Crystal import Crystal
 from .utility.DLR import DLR
 from .utility.Convergence import Convergence
 from .utility.HDF5 import IO
+from .utility.Mixing import Mixing
 from .FLatDyn import *
 from .FLatStc import *
 from .FLocDyn import *
@@ -380,9 +381,7 @@ class CorrelationFunction(object):
         self.vbare.vloc.projector=projector
         resume = self._local_resume_iteration(group, problem_keys, itermax)
         
-        sigmah_current = None
-        sigmaf_current = None
-        sigc_current = None
+        prev_sigc = None
 
         green = G(
             crystal=self.crystal,
@@ -395,9 +394,6 @@ class CorrelationFunction(object):
         if resume:
             self._restore_green(green, group, resume, exact=True)
             prev_sigc = self._restore_local_sigc(group, resume, projector)
-            sigmah_current, sigmaf_current, sigc_current = (
-                prev_sigc.sigh, prev_sigc.sigf, prev_sigc.sigimp
-            )
         else:
             green.Save('gkf_ini', scf=False)
 
@@ -422,29 +418,6 @@ class CorrelationFunction(object):
             for key in problem_keys:
                 gloc = GLoc(crystal=self.crystal,dlr=self.dlr,projector=projector,green=green.kf,key=key,hdf5file=hdf5file,group=group,iteration=iter-1,scf=True)
 
-                eimp = EImp(crystal=self.crystal,projector=projector,key=key,hamtb=self.niham.k,mu=green.mu,hdf5file=hdf5file, group=group, iteration=iter)
-                eimp.Save('eimp')
-
-                sighloc = None
-                sigfloc = None
-                sigcloc = None
-                if sigmah_current is not None:
-                    sighloc = eimp.Projection(sigmah_current, key)
-                if sigmaf_current is not None:
-                    sigfloc = eimp.Projection(sigmaf_current, key)
-                if sigc_current is not None:
-                    sigcloc = gloc.Projection(sigc_current, key)
-                print(f"[Hyb-build] key={key}, sighloc[0,0,0]={None if sighloc is None else sighloc[0,0,0]}")
-
-                hyb = Hyb(crystal=self.crystal,dlr=self.dlr,projector=projector,key=key,green=gloc.f,eimp=eimp.e,sigh=sighloc,sigf=sigfloc,sigc=sigcloc,hdf5file=hdf5file,group=group,iteration=iter)
-                hyb.Save('hyb')
-
-                fweiss = FWeiss(
-                    crystal=self.crystal, dlr=self.dlr, projector=projector,
-                    key=key, eimp=eimp, hyb=hyb, mu=green.mu,
-                    hdf5file=hdf5file, group=group,
-                )
-
                 bweiss = BWeiss(
                     crystal=self.crystal,
                     dlr=self.dlr,
@@ -458,6 +431,9 @@ class CorrelationFunction(object):
                     iteration=iter,
                 )
                 bweiss.Save('bweiss')
+                fweiss, dc_h = self._local_fweiss(
+                    group, iter, key, projector, green.mu, gloc, bweiss, prev_sigc
+                )
 
                 impurity_method = ImpurityAction(
                     fweiss=fweiss,
@@ -479,20 +455,23 @@ class CorrelationFunction(object):
                             f"Inspect params.obs.json or solver stderr."
                         )
 
-                sighimp = impurity_result.sighimp
                 sigfimp = impurity_result.sigfimp
                 sigimp = impurity_result.sigimp
 
                 sigc.ImpEmbedding(
                     sigimp=sigimp.f,
-                    sighimp=sighimp.h,
+                    sighimp=dc_h.hloc,  # DMFT uses bare U for both H_latt and H_ref.
                     sigfimp=sigfimp.s,
                     projector=projector,
                     key=key,
                 )
+                self._save_local_hartree_residuals(group, iter, key, gloc, dc_h, impurity_result)
                 diag_by_key[key] = dict(impurity_result.diagnostics)
 
+            sigc.sigh = self._mix_local_hartree(group, iter, sigc.sigh)
             sigc()
+            with h5py.File(hdf5file, "a") as handle:
+                IO.CreateDataset(IO.Group(handle, group, "SigH"), f"sigh_mixed.k.{iter}", sigc.sigh)
 
             green_next = G(
                 crystal=self.crystal,
@@ -542,6 +521,7 @@ class CorrelationFunction(object):
                     stem_b=f"gimp.{completed_iter}",
                     keys=problem_keys,
                 )
+                self._check_local_hartree_residuals(group, completed_iter, problem_keys)
                 self.conv.RecordDiagnostics(diag_prev_by_key)
                 converged, info = self.conv.Commit(
                     completed_iter,
@@ -572,9 +552,7 @@ class CorrelationFunction(object):
                     f"dmu={dmu:.3e}"
                 )
             else:
-                sigmah_current = sigc.sigh
-                sigmaf_current = sigc.sigf
-                sigc_current = sigc.sigimp
+                prev_sigc = sigc
                 green = green_next
                 diag_prev_by_key = diag_by_key
 
@@ -611,9 +589,7 @@ class CorrelationFunction(object):
             self.vbare.vloc.BuildProjection(projector)
         resume = self._local_resume_iteration(group, problem_keys, itermax)
 
-        sigmah_current = None
-        sigmaf_current = None
-        sigc_current = None
+        prev_sigc = None
 
         green = G(
             crystal=self.crystal,
@@ -626,9 +602,6 @@ class CorrelationFunction(object):
         if resume:
             self._restore_green(green, group, resume, exact=True)
             prev_sigc = self._restore_local_sigc(group, resume, projector)
-            sigmah_current, sigmaf_current, sigc_current = (
-                prev_sigc.sigh, prev_sigc.sigf, prev_sigc.sigimp
-            )
             with h5py.File(hdf5file, "r") as handle:
                 pimp = np.asfortranarray(handle[f"{group}/PImp/pimp.{resume}.{impurity_key}"][()])
         else:
@@ -670,7 +643,16 @@ class CorrelationFunction(object):
             self._rewind_edmft_cache(resume, impurity_key)
 
         for iter in range(resume + 1, itermax + 1):
-            sigc = SigC(crystal=self.crystal, dlr=self.dlr)
+            hf_result = HF(
+                occ=green.occ, occr=green.occr, v=self.vbare,
+                hdf5file=hdf5file, group=group, iteration=iter,
+            )()
+            hf_result.sigh.k = self._mix_local_hartree(group, iter, hf_result.sigh.k)
+            hf_result.sigf.Mixing(
+                mix=mix, method=self.control["run"]["mixing_method"],
+                npulay=self.control["run"]["npulay"],
+            )
+            sigc = SigC(crystal=self.crystal, dlr=self.dlr, sigh=hf_result.sigh.k)
             diag_by_key = {}
 
             for key in problem_keys:
@@ -685,60 +667,6 @@ class CorrelationFunction(object):
                     iteration=iter - 1,
                     scf=True,
                 )
-                eimp = EImp(
-                    crystal=self.crystal,
-                    projector=projector,
-                    key=key,
-                    hamtb=self.niham.k,
-                    mu=green.mu,
-                    hdf5file=hdf5file,
-                    group=group,
-                    iteration=iter,
-                )
-                sighloc = None
-                sigfloc = None
-                sigcloc = None
-                if sigmah_current is not None:
-                    sighloc = eimp.Projection(sigmah_current, key)
-                if sigmaf_current is not None:
-                    sigfloc = eimp.Projection(sigmaf_current, key)
-                if sigc_current is not None:
-                    sigcloc = gloc.Projection(sigc_current, key)
-                sigh_sample = None if sighloc is None else np.asarray(sighloc).flat[0]
-                print(
-                    f"[EDMFT Hyb-build] key={key}, "
-                    f"sighloc[0]={sigh_sample}"
-                )
-                eimp.Save('eimp')
-
-                hyb = Hyb(
-                    crystal=self.crystal,
-                    dlr=self.dlr,
-                    projector=projector,
-                    key=key,
-                    green=gloc.f,
-                    eimp=eimp.e,
-                    sigh=sighloc,
-                    sigf=sigfloc,
-                    sigc=sigcloc,
-                    hdf5file=hdf5file,
-                    group=group,
-                    iteration=iter,
-                )
-                hyb.Save('hyb')
-
-                fweiss = FWeiss(
-                    crystal=self.crystal,
-                    dlr=self.dlr,
-                    projector=projector,
-                    key=key,
-                    eimp=eimp,
-                    hyb=hyb,
-                    mu=green.mu,
-                    hdf5file=hdf5file,
-                    group=group,
-                )
-
                 wloc = WLoc(
                     crystal=self.crystal,
                     dlr=self.dlr,
@@ -764,11 +692,16 @@ class CorrelationFunction(object):
                     group=group,
                     iteration=iter,
                 )
+                bweiss.Mixing(control=self.control["run"])
                 bweiss.Save('bweiss')
+                fweiss, dc_h = self._local_fweiss(
+                    group, iter, key, projector, green.mu, gloc, bweiss, prev_sigc
+                )
 
                 impurity_method = ImpurityAction(
                     fweiss=fweiss,
                     bweiss=bweiss,
+                    bweiss_prepared=True,
                     key=key,
                     control=self.control["run"],
                     hdf5file=hdf5file,
@@ -785,21 +718,22 @@ class CorrelationFunction(object):
                             f"Inspect params.obs.json, dyn.json, or solver stderr."
                         )
 
-                sighimp = impurity_result.sighimp
                 sigfimp = impurity_result.sigfimp
                 sigimp = impurity_result.sigimp
 
                 sigc.ImpEmbedding(
                     sigimp=sigimp.f,
-                    sighimp=sighimp.h,
                     sigfimp=sigfimp.s,
                     projector=projector,
                     key=key,
                 )
+                self._save_local_hartree_residuals(group, iter, key, gloc, dc_h, impurity_result)
                 pimp_new = impurity_result.pimp
                 diag_by_key[key] = dict(impurity_result.diagnostics)
 
             sigc()
+            hf_result.sigh.Save("sigh_mixed.k")
+            hf_result.sigf.Save("sigf_mixed.k")  # Checkpoint only, never embedded.
 
             green_next = G(
                 crystal=self.crystal,
@@ -891,6 +825,7 @@ class CorrelationFunction(object):
                     stem_b=f"wimp.{completed_iter}",
                     keys=problem_keys,
                 )
+                self._check_local_hartree_residuals(group, completed_iter, problem_keys)
                 self.conv.RecordDiagnostics(diag_prev_by_key)
                 converged, info = self.conv.Commit(
                     completed_iter,
@@ -929,9 +864,7 @@ class CorrelationFunction(object):
                     f"dW={dW_iter:.3e}, dmu={dmu:.3e}"
                 )
             else:
-                sigmah_current = sigc.sigh
-                sigmaf_current = sigc.sigf
-                sigc_current = sigc.sigimp
+                prev_sigc = sigc
                 green = green_next
                 diag_prev_by_key = diag_by_key
 
@@ -942,25 +875,113 @@ class CorrelationFunction(object):
 
             gc.collect()
 
+    @staticmethod
+    def _hermitian_hartree(h):
+        return np.asfortranarray(0.5 * (h + h.swapaxes(0, 1).conj()))
+
+    def _mix_local_hartree(self, group, iteration, h):
+        run = self.control["run"]
+        return IO.MixComponent(
+            self.hdf5path, group, "global", "sigh", self._hermitian_hartree(h),
+            iter=iteration, mix=run["mix"], method=run["mixing_method"],
+            npulay=run["npulay"], mixer=Mixing(),
+        )
+
+    def _local_fweiss(self, group, iteration, key, projector, mu, gloc, bweiss, prev_sigc):
+        args = dict(
+            crystal=self.crystal, projector=projector, key=key,
+            hdf5file=self.hdf5path, group=group,
+        )
+        solver_u0, _ = bweiss.SolverStaticInteraction(key)
+        dc_h = SigHLoc(**args, iteration=iteration, occ=gloc.occ, vloc=solver_u0)
+        dc_h.hloc = self._hermitian_hartree(dc_h.hloc)
+        dc_h.Save("sighloc")
+
+        # The Hartree in the bath level must be the one used to build G, not H[U_s, rho_loc].
+        eimp_args = dict(
+            **args, iteration=iteration, hamtb=self.niham.k, mu=mu,
+            sigh=None if prev_sigc is None else prev_sigc.sigh,
+        )
+        eimp = EImp(**eimp_args)
+        eimp.Save("eimp")
+        hyb = Hyb(
+            **args, dlr=self.dlr, iteration=iteration, green=gloc.f, eimp=eimp.e,
+            sigf=None if prev_sigc is None else eimp.Projection(prev_sigc.sigf, key),
+            sigc=None if prev_sigc is None else gloc.Projection(prev_sigc.sigimp, key),
+        )
+        hyb.Save("hyb")
+
+        # Keep the bare solver level at startup. There is no Fock DC.
+        eimp_solver = eimp if iteration == 1 else EImp(
+            **eimp_args, hloc=dc_h.hloc, floc=np.zeros_like(dc_h.hloc)
+        )
+        eimp_solver.Save("eimp_solver")
+        return FWeiss(**args, dlr=self.dlr, eimp=eimp_solver, hyb=hyb, mu=mu), dc_h
+
+    def _save_local_hartree_residuals(self, group, iteration, key, gloc, dc_h, impurity):
+        drho = gloc.occ - impurity.gimp.occ
+        spin_weight = 2 if self.crystal.ns == 1 and not self.crystal.soc else 1
+        with h5py.File(self.hdf5path, "a") as handle:
+            handle[f"{group}/SigHLoc/sighloc.{iteration}.{key}"].attrs["hartree_residuals"] = (
+                spin_weight * abs(np.trace(drho).real.sum()),
+                np.linalg.norm(drho),
+                np.linalg.norm(dc_h.hloc - impurity.sighimp.h),
+            )
+
+    def _check_local_hartree_residuals(self, group, iteration, keys):
+        with h5py.File(self.hdf5path, "r") as handle:
+            residuals = np.max([
+                handle[f"{group}/SigHLoc/sighloc.{iteration}.{key}"].attrs["hartree_residuals"]
+                for key in keys
+            ], axis=0)
+        for value, (a, b) in zip(residuals, (
+            ("NLoc", "NImp"), ("RhoLoc", "RhoImp"), ("SigHRef", "SigHImp"),
+        )):
+            self.conv.CheckCross(a, a=value, name_b=b, b=0.0, kind="scalar", gating=False)
+
     def _check_local_restart_basis(self, group):
         if (self.control["run"].get("mode") in ("Auto", "Restart")
                 and os.path.exists(self.hdf5path)):
             with h5py.File(self.hdf5path, "r") as handle:
                 if group in handle:
+                    scheme = handle[group].attrs.get("hartree_scheme")
+                    if scheme != "lattice":
+                        raise RuntimeError(
+                            f"{group.upper()} incompatible hartree_scheme={scheme!r}; "
+                            "expected 'lattice'. Use FromScratch with a new Prefix."
+                        )
                     IO.CheckBasisFingerprint(handle, group, self.dlr)
 
     def _local_resume_iteration(self, group, keys, itermax):
         restarting = self.control["run"].get("mode") in ("Auto", "Restart")
+        rewind = False
         if restarting:
             self._check_local_restart_basis(group)
             resume = IO.LastCompleteIteration(self.hdf5path, group, keys, itermax)
+            if resume:
+                lattice_stems = ["SigH/sigh_mixed.k"]
+                if group == "edmft":
+                    lattice_stems.append("SigF/sigf_mixed.k")
+                with h5py.File(self.hdf5path, "r") as handle:
+                    for iteration in range(1, resume + 1):
+                        static = [handle.get(f"{group}/{stem}.{iteration}") for stem in lattice_stems]
+                        refs = [handle.get(f"{group}/SigHLoc/sighloc.{iteration}.{key}") for key in keys]
+                        if (not all(isinstance(data, h5py.Dataset) for data in static)
+                                or not all(isinstance(ref, h5py.Dataset) and "hartree_residuals" in ref.attrs
+                                           for ref in refs)):
+                            resume = iteration - 1
+                            rewind = True
+                            break
             logger.info("[%s] resume iteration=%d", group.upper(), resume)
         else:
             resume = 0
         with h5py.File(self.hdf5path, "a") as handle:
             if not restarting or group not in handle:
                 IO.WriteBasisFingerprint(handle, group, self.dlr)
+                handle[group].attrs["hartree_scheme"] = "lattice"
                 handle[group].attrs["last_complete_iteration"] = 0
+            elif rewind:
+                handle[group].attrs["last_complete_iteration"] = resume
         return resume
 
     def _mark_local_complete(self, group, iteration):
@@ -969,12 +990,14 @@ class CorrelationFunction(object):
             handle[group].attrs["last_complete_iteration"] = iteration
 
     def _restore_local_sigc(self, group, iteration, projector):
-        sigc = SigC(crystal=self.crystal, dlr=self.dlr)
         with h5py.File(self.hdf5path, "r") as handle:
+            sigc = SigC(
+                crystal=self.crystal, dlr=self.dlr,
+                sigh=handle[f"{group}/SigH/sigh_mixed.k.{iteration}"][()],
+            )
             for key in projector.fprojector:
                 suffix = f".{iteration}.{key}"
                 sigc.ImpEmbedding(
-                    sighimp=np.asfortranarray(handle[f"{group}/SigHImp/sighimp{suffix}"][()]),
                     sigfimp=np.asfortranarray(handle[f"{group}/SigFImp/sigfimp{suffix}"][()]),
                     sigimp=np.asfortranarray(handle[f"{group}/SigCImp/sigimp{suffix}"][()]),
                     projector=projector,
@@ -983,12 +1006,37 @@ class CorrelationFunction(object):
         sigc()
         return sigc
 
+    def _align_local_mixing(self, group, keys, resume):
+        per_key = [("sigfimp", "SigFImp/sigfimp", ""), ("sigimp", "SigCImp/sigimp", "")]
+        if group == "edmft":
+            per_key.extend((("pimp", "PImp/pimp", ""), ("bweiss", "BWeiss/bweiss", "_correlated")))
+        folds = [
+            (key, component, f"{stem}.{resume}.{key}{suffix}")
+            for key in keys for component, stem, suffix in per_key
+        ]
+        folds.append(("global", "sigh", f"SigH/sigh_mixed.k.{resume}"))
+        if group == "edmft":
+            folds.append(("global", "sigf", f"SigF/sigf_mixed.k.{resume}"))
+        with h5py.File(self.hdf5path, "a") as handle:
+            for key, component, snapshot in folds:
+                history = IO.Group(handle, group, "Mixing", key, component)
+                fold = handle[f"{group}/{snapshot}"][()]
+                if (history.attrs.get("last_iter") == resume and "last" in history
+                        and np.array_equal(history["last"][()], fold)):
+                    continue
+                # A torn attempt can have changed Pulay slots as well as the last value.
+                IO._reset_mixing_component(history)
+                IO._write_mixing_last(history, fold, resume)
+                IO._write_mixing_attrs(history, shape=fold.shape, iter=resume,
+                                       num_history=0, next_slot=0)
+                logger.info("[restart] mixing %s/%s rewound to iteration %d", key, component, resume)
+
     def _start_local_convergence(self, group, keys, resume):
         if not resume:
             self.conv.Start()
             return None
 
-        IO.AlignMixingHistory(self.hdf5path, group, keys, resume)
+        self._align_local_mixing(group, keys, resume)
         # The legacy local loops report n only after computing n+1.
         self.conv.Resume(resume - 1)
         diagnostics = {}

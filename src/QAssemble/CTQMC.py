@@ -790,9 +790,9 @@ class CTQMC(object):
                 group=self.group,
                 iteration=iter,
             )
-            # Hartree uses the solver's U(0). GW+EDMFT contracts bare V with
-            # the DLR impurity density for its independently mixed Fock.
-            self.sighimp.Mixing()
+            # Local methods split the solver moment with raw H before mixing F.
+            if self.control.get("method") not in ("dmft", "edmft"):
+                self.sighimp.Mixing()
             fock_inputs = {}
             if self.control.get("method") == "gw+edmft":
                 fock_inputs = {

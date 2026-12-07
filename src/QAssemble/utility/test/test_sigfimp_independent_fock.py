@@ -123,7 +123,7 @@ def test_solver_two_body_keeps_real_bare_tensor_and_existing_cutoff():
 
 
 @pytest.mark.parametrize("method", ["gw+edmft", "edmft"])
-def test_postprocessing_routes_independent_fock_only_for_gwedmft(monkeypatch, tmp_path, method):
+def test_postprocessing_keeps_gwedmft_fock_and_splits_local_mixing(monkeypatch, tmp_path, method):
     mod = importlib.import_module("QAssemble.CTQMC")
     obj = mod.CTQMC.__new__(mod.CTQMC)
     obj.key = "1"
@@ -151,6 +151,8 @@ def test_postprocessing_routes_independent_fock_only_for_gwedmft(monkeypatch, tm
     )
     calls = []
 
+    mixing_calls = {"sighimp": 0, "sigfimp": 0}
+
     def output(**kwargs):
         return SimpleNamespace(
             occ=rho, hf=np.zeros_like(rho), Mixing=lambda: None,
@@ -159,10 +161,18 @@ def test_postprocessing_routes_independent_fock_only_for_gwedmft(monkeypatch, tm
 
     def fock(**kwargs):
         calls.append(kwargs)
-        return output(**kwargs)
+        result = output(**kwargs)
+        result.Mixing = lambda: mixing_calls.__setitem__("sigfimp", mixing_calls["sigfimp"] + 1)
+        return result
 
-    for name in ("GImp", "SigHImp", "SigCImp"):
-        monkeypatch.setattr(mod, name, output)
+    def hartree(**kwargs):
+        result = output(**kwargs)
+        result.Mixing = lambda: mixing_calls.__setitem__("sighimp", mixing_calls["sighimp"] + 1)
+        return result
+
+    monkeypatch.setattr(mod, "GImp", output)
+    monkeypatch.setattr(mod, "SigHImp", hartree)
+    monkeypatch.setattr(mod, "SigCImp", output)
     monkeypatch.setattr(mod, "SigFImp", fock)
     monkeypatch.setattr(obj, "_read_sigma_error_grid", lambda equiv: None)
     monkeypatch.chdir(tmp_path)
@@ -171,5 +181,7 @@ def test_postprocessing_routes_independent_fock_only_for_gwedmft(monkeypatch, tm
     if method == "gw+edmft":
         assert calls[0]["occ"] is rho
         assert calls[0]["vloc"] is bare
+        assert mixing_calls == {"sighimp": 1, "sigfimp": 1}
     else:
         assert "occ" not in calls[0] and "vloc" not in calls[0]
+        assert mixing_calls == {"sighimp": 0, "sigfimp": 1}

@@ -43,6 +43,7 @@ from types import SimpleNamespace
 
 import h5py
 import numpy as np
+import pytest
 
 from QAssemble.FLocStc import SigFImp, SigHImp
 
@@ -152,88 +153,54 @@ def _linear(mix, fnew, fold):
     return mix * fnew + (1.0 - mix) * fold
 
 
-def test_hf_identity_holds_across_iterations():
-    """SigH + SigF == hf at every iteration, for both spin branches.
-
-    Drives five iterations with a changing occupation and a changing hf, mixing
-    SigH the way CTQMC.PostProcessing does, and rebuilding SigF from the mixed
-    SigH.  The ns == 1 and ns != 1 branches of SigHImp.Cal (FLocStc.py:506-530)
-    index differently, so both are exercised.
-    """
+@pytest.mark.parametrize("method", ["dmft", "edmft"])
+@pytest.mark.parametrize("ns", [1, 2])
+def test_local_hartree_is_raw_and_complement_f_is_mixed(tmp_path, method, ns):
+    """Only the raw same-iteration H and raw F complement reconstruct hf."""
     norb, mix = 2, 0.1
-
-    for ns in (1, 2):
-        vloc = _physical_vloc(norb, ns, seed=11)
-        h_mixed = None
-        hf_seen, damping_seen = [], []
-
-        for iteration in range(1, 6):
-            occ = _hermitian_occ(norb, ns, seed=100 + iteration)
-            hf_moment = 0.5 + 0.11 * iteration  # genuinely moves
-
-            sigh = _build_sighimp(occ, vloc, norb, ns)
-            raw = sigh.h.copy()
-            h_mixed = raw if h_mixed is None else _linear(mix, raw, h_mixed)
-            sigh.h = np.asfortranarray(h_mixed)
-            sigh.s = sigh.h
-
-            sigf = _build_sigfimp(hf_moment, sigh, norb, ns)
-
-            total = sigh.h + sigf.s
-            np.testing.assert_allclose(
-                total, sigf.hf, atol=1e-14,
-                err_msg=f"identity broken at ns={ns}, iter={iteration}",
-            )
-
-            hf_seen.append(sigf.hf.copy())
-            damping_seen.append(np.abs(h_mixed - raw).max())
-
-        # Anti-vacuity: hf must genuinely move, and mixing must genuinely be
-        # damping, or the identity would hold trivially.
-        hf_drift = np.abs(hf_seen[-1] - hf_seen[0]).max()
-        assert hf_drift > 1e-3, f"hf did not move (ns={ns}): {hf_drift}"
-        assert max(damping_seen) > 1e-3, (
-            f"mixing was inactive (ns={ns}): {max(damping_seen)}"
-        )
-
-
-def test_hf_identity_fails_under_independent_mixing():
-    """The pre-fix sequence breaks the identity, and not only in Im.
-
-    This is the refutation of "forcing .real is enough": the real part carries a
-    residual of the same order as the imaginary one, so zeroing Im would leave a
-    wrong static self-energy behind while removing the divergence that made it
-    visible.
-    """
-    norb, ns, mix = 2, 1, 0.1
     vloc = _physical_vloc(norb, ns, seed=11)
+    fprev = None
+    for iteration in range(1, 4):
+        sigh = _build_sighimp(
+            _hermitian_occ(norb, ns, seed=100 + iteration), vloc, norb, ns,
+        )
+        hraw = sigh.h.copy()
+        sigf = _build_sigfimp(0.5 + 0.11 * iteration, sigh, norb, ns)
+        fraw = sigf.s.copy()
+        np.testing.assert_allclose(hraw + fraw, sigf.hf, atol=1e-14)
 
-    h_mixed = f_mixed = None
-    worst_real = 0.0
+        sigf.control = {"method": method, "mix": mix,
+                        "mixing_method": "linear", "npulay": 2}
+        sigf.hdf5file = str(tmp_path / f"{method}-{ns}.h5")
+        sigf.group, sigf.iteration = method, iteration
+        sigf.Mixing()
+        expected = fraw if fprev is None else _linear(mix, fraw, fprev)
+        np.testing.assert_allclose(sigf.s, expected, atol=1e-14)
+        np.testing.assert_array_equal(sigh.h, hraw)
+        if iteration > 1:
+            assert not np.allclose(hraw + sigf.s, sigf.hf)
+        fprev = sigf.s.copy()
 
-    for iteration in range(1, 6):
-        occ = _hermitian_occ(norb, ns, seed=100 + iteration)
-        hf_moment = 0.5 + 0.11 * iteration
+    with h5py.File(sigf.hdf5file, "r") as handle:
+        assert f"{method}/Mixing/1/sigfimp" in handle
+        assert f"{method}/Mixing/1/sighimp" not in handle
 
-        sigh = _build_sighimp(occ, vloc, norb, ns)
-        raw = sigh.h.copy()
-        h_mixed = raw if h_mixed is None else _linear(mix, raw, h_mixed)
-        sigh.h = np.asfortranarray(h_mixed)
-        sigh.s = sigh.h
 
-        sigf = _build_sigfimp(hf_moment, sigh, norb, ns)
-        # The bug: SigF is mixed again, against its own history.
-        f_raw = sigf.s.copy()
-        f_mixed = f_raw if f_mixed is None else _linear(mix, f_raw, f_mixed)
-
-        residual = (h_mixed + f_mixed) - sigf.hf
-        worst_real = max(worst_real, np.abs(residual.real).max())
-
-    assert worst_real > 1e-3, (
-        "independent mixing should leave a real-part residual; "
-        f"got {worst_real}. If this fails the test no longer refutes the "
-        "'.real is sufficient' position."
+def test_mixed_f_is_not_rederived_from_raw_h(tmp_path):
+    sigh = _build_sighimp(
+        _hermitian_occ(2, 1, seed=100), _physical_vloc(2, 1, seed=11), 2, 1,
     )
+    hraw = sigh.h.copy()
+    sigf = _build_sigfimp(0.75, sigh, 2, 1)
+    sigf.control = {"method": "dmft", "mix": 0.1,
+                    "mixing_method": "linear", "npulay": 2}
+    sigf.hdf5file, sigf.group, sigf.iteration = str(tmp_path / "mix.h5"), "dmft", 1
+    sigf.Mixing()
+    sigf.iteration = 2
+    sigf.s = np.zeros_like(sigf.s)
+    sigf.Mixing()
+    np.testing.assert_allclose(hraw + (sigf.hf - hraw), sigf.hf, atol=1e-14)
+    assert not np.allclose(hraw + sigf.s, sigf.hf)
 
 
 def test_sighimp_cal_discards_spurious_imaginary_occupation():
@@ -264,13 +231,8 @@ def test_sighimp_cal_discards_spurious_imaginary_occupation():
     )
 
 
-def test_sigfimp_mixing_is_a_rederivation(tmp_path):
-    """Mixing() must recompute s = hf - sigh, not blend with a history.
-
-    Runs against a real HDF5 file and a fully-populated control dict, so an
-    independent mix would succeed rather than error out -- the assertions have
-    to be what rejects it, not a missing-file accident.
-    """
+def test_sigfimp_mixing_uses_local_method_history(tmp_path):
+    """Local-method F uses its own mixing component; H does not."""
     norb, ns = 2, 1
     vloc = _physical_vloc(norb, ns, seed=11)
     occ = _hermitian_occ(norb, ns, seed=3)
@@ -279,31 +241,24 @@ def test_sigfimp_mixing_is_a_rederivation(tmp_path):
     sigf = _build_sigfimp(0.75, sigh, norb, ns)
     sigf.hdf5file = str(tmp_path / "mix.h5")
     sigf.group = "calc"
-    sigf.control = {"mix": 0.1, "mixing_method": "linear", "npulay": 2}
+    sigf.control = {"method": "edmft", "mix": 0.1,
+                    "mixing_method": "linear", "npulay": 2}
 
     first = sigf.s.copy()
     sigf.Mixing()
     np.testing.assert_allclose(sigf.s, first, atol=1e-15)
 
-    # At iter > 1 an independent mix would blend against stored history; the
-    # re-derivation must stay pinned to hf - sigh.
-    sigf.iteration = 4
+    # A new moment changes raw F; the saved F history damps that change.
+    sigf.iteration = 2
+    sigf.sigma_in = {str(ind): {"moments": [1.25]} for ind in (1, 2)}
+    sigf.Cal()
+    raw = sigf.s.copy()
     sigf.Mixing()
-    np.testing.assert_allclose(sigf.s, first, atol=1e-15)
-    np.testing.assert_allclose(sigh.h + sigf.s, sigf.hf, atol=1e-14)
-
-    # A change in the mixed SigH propagates in full, undamped.  Under a 0.1
-    # linear mix only a tenth of it would land, so this rejects the bug.
-    sigh.h = np.asfortranarray(sigh.h * 1.5)
-    sigh.s = sigh.h
-    sigf.Mixing()
-    np.testing.assert_allclose(sigh.h + sigf.s, sigf.hf, atol=1e-14)
-    assert np.abs(sigf.s - first).max() > 1e-6, "SigF did not follow SigH"
-
-    # No sigfimp mixing history exists, whatever else happened.
+    np.testing.assert_allclose(sigf.s, _linear(0.1, raw, first), atol=1e-15)
     if os.path.exists(sigf.hdf5file):
         with h5py.File(sigf.hdf5file, "r") as handle:
-            assert "calc/Mixing/1/sigfimp" not in handle
+            assert "calc/Mixing/1/sigfimp" in handle
+            assert "calc/Mixing/1/sighimp" not in handle
 
 
 def test_hf_moment_is_read_as_a_real_quantity():

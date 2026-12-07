@@ -35,12 +35,13 @@ def solver(monkeypatch):
     cf = importlib.import_module("QAssemble.CorrelationFunction")
     state = SimpleNamespace(calls=[], stop_at=None, previous_pimp_cache=[])
 
-    def impurity_action(*, fweiss, bweiss, hdf5file, group, iteration, key, control):
+    def impurity_action(*, fweiss, bweiss, hdf5file, group, iteration, key, control,
+                        bweiss_prepared=False):
         def solve():
             state.calls.append(iteration)
             dlr = fweiss.dlr
             hyb = fweiss.hyb
-            if group == "edmft":
+            if group == "edmft" and not bweiss_prepared:
                 bweiss.Mixing(control=control)
                 bweiss.Save("bweiss")
 
@@ -53,8 +54,8 @@ def solver(monkeypatch):
 
             # The torn call changes the solver response before it dies.
             amplitude = 0.01 * (iteration + 10 * (state.stop_at == iteration))
-            sigh = mix("sighimp", np.full(hyb.shape[:-1], 0.1 * iteration))
-            sigf = np.full(hyb.shape[:-1], -0.013 * iteration)
+            sigh = np.full(hyb.shape[:-1], 0.1 * iteration)
+            sigf = mix("sigfimp", np.full(hyb.shape[:-1], -0.013 * iteration))
             sigc = mix("sigimp", np.broadcast_to(amplitude / (1j * dlr.omega - 1.2), hyb.shape))
             gimp = np.broadcast_to(1 / (1j * dlr.omega + fweiss.mu - 0.1), hyb.shape)
             obsdir = Path(hdf5file).parent / "ctqmc" / f"impurity_{iteration}_{key}"
@@ -63,7 +64,8 @@ def solver(monkeypatch):
                 "scalar": {"N": [0.3, 0.7]}, "sign": 0.875, "expansion histogram": [1, 2, 1],
             }}))
             result = SimpleNamespace(
-                gimp=SimpleNamespace(f=gimp), sighimp=SimpleNamespace(h=sigh),
+                gimp=SimpleNamespace(f=gimp, occ=np.ones((1, 1, 1))),
+                sighimp=SimpleNamespace(h=sigh),
                 sigfimp=SimpleNamespace(s=sigf), sigimp=SimpleNamespace(f=sigc),
                 diagnostics={"nimp": 1., "sign": 0.875, "histo_m1": 1., "histo_m2": 0.5},
             )
@@ -112,6 +114,7 @@ def solver(monkeypatch):
 
 def _stems(method):
     stems = ["G/gkf", "G/mu", "Hyb/hyb", "BWeiss/bweiss",
+             "EImp/eimp", "EImp/eimp_solver", "SigHLoc/sighloc",
              "SigHImp/sighimp", "SigFImp/sigfimp", "SigCImp/sigimp"]
     if method == "edmft":
         stems += ["W/wkf", "PImp/pimp", "Chi/chi", "WImp/wimp"]
@@ -121,6 +124,12 @@ def _stems(method):
 def _same_iterations(expected, actual, method, iterations):
     with h5py.File(expected / "calc.h5", "r") as left, h5py.File(actual / "calc.h5", "r") as right:
         for iteration in iterations:
+            static_stems = ["SigH/sigh_mixed.k"]
+            if method == "edmft":
+                static_stems.append("SigF/sigf_mixed.k")
+            for stem in static_stems:
+                path = f"{method}/{stem}.{iteration}"
+                assert left[path][()].tobytes() == right[path][()].tobytes(), path
             for stem in _stems(method):
                 key_suffix = "" if stem.startswith(("G/", "W/")) else ".1"
                 path = f"{method}/{stem}.{iteration}{key_suffix}"
@@ -146,12 +155,19 @@ def test_split_matches_continuous(solver, tmp_path, method, mixing, mode):
     assert solver.calls == [3, 4]
     _same_iterations(full, split, method, range(1, 5))
     with h5py.File(full / "calc.h5", "r") as left, h5py.File(split / "calc.h5", "r") as right:
+        assert left[method].attrs["hartree_scheme"] == "lattice"
+        assert right[method].attrs["hartree_scheme"] == "lattice"
         if method == "edmft":
             path = "edmft/BWeiss/bweiss.3.1_to_solver"
             assert np.ptp(left[path][()].real) > 1.e-8
             assert left[path][()].tobytes() == right[path][()].tobytes()
         if mixing == "pulay":
+            assert f"{method}/Mixing/1/sighimp" not in right
+            assert f"{method}/Mixing/1/sigfimp" in right
             assert right[f"{method}/Mixing/1/sigimp"].attrs["num_history"] == 2
+            assert f"{method}/Mixing/global/sigh" in right
+            if method == "edmft":
+                assert "edmft/Mixing/global/sigf" in right
     rows = [json.loads(line) for line in (split / "convergence.jsonl").read_text().splitlines()]
     reference = [json.loads(line) for line in (full / "convergence.jsonl").read_text().splitlines()]
     assert [row["iter"] for row in rows] == [1, 2, 3]
@@ -234,6 +250,29 @@ def test_restart_rejects_missing_or_wrong_dlr_basis(solver, tmp_path, method, mo
     solver.calls.clear()
     with pytest.raises(RuntimeError, match="DLR basis fingerprint"):
         _run(solver.build(tmp_path, method, 2, mode), method)
+    assert solver.calls == []
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("method", ["dmft", "edmft"])
+@pytest.mark.parametrize("mode", ["Auto", "Restart"])
+@pytest.mark.parametrize("scheme", ["missing", "impurity"])
+def test_restart_rejects_missing_or_wrong_hartree_scheme_before_mutation(
+    solver, tmp_path, method, mode, scheme,
+):
+    _run(solver.build(tmp_path, method, 1), method)
+    path = tmp_path / "calc.h5"
+    with h5py.File(path, "a") as handle:
+        if scheme == "missing":
+            del handle[method].attrs["hartree_scheme"]
+        else:
+            handle[method].attrs["hartree_scheme"] = "impurity"
+    original = path.read_bytes()
+    solver.calls.clear()
+
+    with pytest.raises(RuntimeError, match="hartree_scheme"):
+        _run(solver.build(tmp_path, method, 2, mode), method)
+
     assert solver.calls == []
     assert path.read_bytes() == original
 

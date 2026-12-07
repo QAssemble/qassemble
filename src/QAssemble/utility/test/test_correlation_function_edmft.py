@@ -36,7 +36,9 @@ class _SavedObject:
 
     def Mixing(self, **kwargs):
         self.mixing_calls.append(kwargs)
-        return getattr(self, "mixing_result", kwargs["value"])
+        if hasattr(self, "mixing_result"):
+            return self.mixing_result
+        return kwargs.get("value", getattr(self, "k", None))
 
     def Projection(self, matin, key):
         self.projection_calls.append((matin, key))
@@ -52,6 +54,7 @@ class _FakeConvergence:
         self.start_iters = []
         self.self_checks = []
         self.cross_checks = []
+        self.cross_gating = []
         self.self_hdf5_checks = []
         self.cross_hdf5_checks = []
         self.seed_prev_calls = []
@@ -70,8 +73,9 @@ class _FakeConvergence:
     def CheckSelf(self, name, value, kind):
         self.self_checks.append((name, value, kind))
 
-    def CheckCross(self, name_a, a, name_b, b, kind):
+    def CheckCross(self, name_a, a, name_b, b, kind, gating=True):
         self.cross_checks.append((name_a, name_b, a, b, kind))
+        self.cross_gating.append(gating)
 
     def CheckSelfHDF5(self, name, **kwargs):
         self.self_hdf5_checks.append((name, kwargs))
@@ -227,6 +231,9 @@ def _install_fake_edmft_stack(monkeypatch, *, missing=(), hdf5_offset=0.0):
             FakeFWeiss.instances.append(self)
             self.args = args
             self.kwargs = kwargs
+            self.dlr = kwargs["dlr"]
+            self.hyb = kwargs["hyb"].f
+            self.mu = kwargs["mu"]
 
     class FakeBWeiss:
         instances = []
@@ -250,7 +257,7 @@ def _install_fake_edmft_stack(monkeypatch, *, missing=(), hdf5_offset=0.0):
 
         def SolverStaticInteraction(self, key):
             assert key == self.kwargs["key"]
-            assert len(self.mixing_calls) == 1
+            assert len(self.mixing_calls) == (1 if self.kwargs["w"] is not None else 0)
             assert self.saved == [("bweiss", (), {})]
             u0 = 1.0 / (self.kwargs["iteration"] + int(key))
             return np.full((1, 1, 1, 1), u0), "bweiss_solver_uniform_nu0"
@@ -319,8 +326,9 @@ def _install_fake_edmft_stack(monkeypatch, *, missing=(), hdf5_offset=0.0):
 
         def __call__(self):
             iteration = self.kwargs["iteration"]
+            shape = (1, 1, 1, 1, 1) if self.kwargs["group"] == "edmft" else (1,)
             self.result = SimpleNamespace(
-                sigh=_SavedObject(k=np.asarray([10.0 + 100.0 * iteration]),
+                sigh=_SavedObject(k=np.full(shape, 10.0 + 100.0 * iteration),
                                   _io=(self.kwargs, "SigH", "k")),
                 sigf=_SavedObject(k=np.asarray([20.0 + 100.0 * iteration]),
                                   _io=(self.kwargs, "SigF", "k")),
@@ -390,12 +398,18 @@ def _install_fake_edmft_stack(monkeypatch, *, missing=(), hdf5_offset=0.0):
             self.kwargs = kwargs
             self.embedded = []
             self.kf = np.asarray([0.0])
-            self.sigh = np.asarray([1.0])
-            self.sigf = np.asarray([2.0])
+            self.sigh = kwargs.get("sigh")
+            self.sigf = kwargs.get("sigf")
             self.sigimp = np.asarray([3.0])
 
         def ImpEmbedding(self, **kwargs):
             self.embedded.append(kwargs)
+            if kwargs.get("sighimp") is not None:
+                self.sigh = np.asarray(kwargs["sighimp"])
+            if kwargs.get("sigfimp") is not None:
+                self.sigf = np.asarray(kwargs["sigfimp"])
+            if kwargs.get("sigimp") is not None:
+                self.sigimp = np.asarray(kwargs["sigimp"])
 
         def __call__(self):
             self.kf = np.asarray([4.0])
@@ -418,7 +432,7 @@ def _install_fake_edmft_stack(monkeypatch, *, missing=(), hdf5_offset=0.0):
             result = SimpleNamespace(
                 ctqmc=SimpleNamespace(),
                 diagnostics={"sign": iter_no, "nimp": iter_no},
-                gimp=_SavedObject(f=np.asarray([1.0])),
+                gimp=_SavedObject(f=np.asarray([1.0]), occ=np.ones((1, 1, 1))),
                 sighimp=_SavedObject(h=np.asarray([2.0 + key_offset])),
                 sigfimp=_SavedObject(s=np.asarray([3.0 + key_offset])),
                 sigimp=_SavedObject(f=np.asarray([4.0 + key_offset])),
@@ -517,7 +531,7 @@ def _edmft_correlation_object(cf_mod, tmp_path, *, nscf=1, conv=None):
             "equiv": {"1": np.eye(1, dtype=int)},
         },
     }
-    corr.crystal = SimpleNamespace(_basis_index="basis", soc=False)
+    corr.crystal = SimpleNamespace(_basis_index="basis", soc=False, ns=1)
     corr.dlr = SimpleNamespace(
         beta=1., cutoff=1., lambF=1., lambB=1.,
         fermion_symmetry=True, symmetry=True,
@@ -719,7 +733,10 @@ def test_dmft_projects_gloc_in_problem_loop_and_uses_hdf5_convergence(
         ),
     ]
     assert [name for name, _, _ in conv.self_checks] == ["mu"]
-    assert conv.cross_checks == []
+    assert [(a, b) for a, b, *_ in conv.cross_checks] == [
+        ("NLoc", "NImp"), ("RhoLoc", "RhoImp"), ("SigHRef", "SigHImp"),
+    ]
+    assert conv.cross_gating == [False, False, False]
     assert conv.diagnostics == {"1": {"sign": 1.0, "nimp": 1.0}}
 
 
@@ -738,9 +755,30 @@ def test_dmft_skips_convergence_on_first_loop(monkeypatch, tmp_path):
     assert [item.kwargs["iteration"] for item in stack.GLoc.instances] == [0]
     assert conv.start_iters == []
     assert conv.self_hdf5_checks == []
-    assert conv.cross_hdf5_checks == []
 
 
+@pytest.mark.parametrize("method", ["dmft", "edmft"])
+def test_dmft_edmft_embed_only_their_lattice_hartree(monkeypatch, tmp_path, method):
+    stack = _install_fake_edmft_stack(monkeypatch)
+    corr = _dmft_correlation_object(stack.cf_mod, tmp_path, nscf=1)
+
+    getattr(corr, method.upper())()
+
+    sigc = stack.SigC.instances[-1]
+    embedded = sigc.embedded[0]
+    if method == "dmft":
+        # DMFT's bare-U lattice H is H[U, rho_loc], embedded as the static part.
+        assert set(embedded) == {"sigimp", "sighimp", "sigfimp", "projector", "key"}
+        np.testing.assert_allclose(embedded["sighimp"], [[[1.0]]])
+        with h5py.File(tmp_path / "calc.h5", "r") as handle:
+            np.testing.assert_allclose(handle["dmft/SigH/sigh_mixed.k.1"][()], 1.0)
+    else:
+        # EDMFT keeps the global HF Hartree; the impurity H is only a solver DC.
+        assert set(embedded) == {"sigimp", "sigfimp", "projector", "key"}
+        np.testing.assert_allclose(sigc.kwargs["sigh"].item(), 110.0)
+        with h5py.File(tmp_path / "calc.h5", "r") as handle:
+            np.testing.assert_allclose(handle["edmft/SigH/sigh_mixed.k.1"][()].item(), 110.0)
+            np.testing.assert_allclose(handle["edmft/SigF/sigf_mixed.k.1"][()], [120.0])
 def test_edmft_uses_initial_dynamic_bath_and_skips_first_convergence(
     monkeypatch,
     tmp_path,
@@ -856,7 +894,10 @@ def test_edmft_projects_gloc_in_problem_loop_and_uses_hdf5_convergence(
         ),
     ]
     assert [name for name, _, _ in conv.self_checks] == ["mu"]
-    assert conv.cross_checks == []
+    assert [(a, b) for a, b, *_ in conv.cross_checks] == [
+        ("NLoc", "NImp"), ("RhoLoc", "RhoImp"), ("SigHRef", "SigHImp"),
+    ]
+    assert conv.cross_gating == [False, False, False]
     assert conv.diagnostics == {"1": {"sign": 1.0, "nimp": 1.0}}
     assert not hasattr(corr, "gloc")
     assert not hasattr(corr, "wloc")
