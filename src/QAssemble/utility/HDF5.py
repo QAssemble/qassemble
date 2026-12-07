@@ -64,60 +64,94 @@ class IO:
         expected = json.dumps(IO.BasisFingerprint(dlr), sort_keys=True)
         if saved != expected:
             reason = "missing" if saved is None else "mismatched"
+            method = group.upper() if group in ("dmft", "edmft") else "GW+EDMFT"
             raise RuntimeError(
-                f"GW+EDMFT {reason} DLR basis fingerprint: fresh start required "
+                f"{method} {reason} DLR basis fingerprint: fresh start required "
                 "with a new Prefix; checkpoint grids and mixing history cannot be reused."
             )
 
     @staticmethod
     def LastCompleteIteration(hdf5file, group, keys, itermax) -> int:
-        """Return the end of the contiguous, fully saved GW+EDMFT iterations."""
+        """Return the end of the contiguous, fully saved SCF iterations."""
         if not os.path.exists(hdf5file):
             return 0
+        local_scf = group in ("dmft", "edmft")
+        impurity_outputs = (
+            ("GImp", "gimp"), ("SigHImp", "sighimp"),
+            ("SigFImp", "sigfimp"), ("SigCImp", "sigimp"),
+        )
+        if group != "dmft":
+            impurity_outputs += (("Chi", "chi"), ("PImp", "pimp"), ("WImp", "wimp"))
+        if not local_scf:
+            impurity_outputs += (("GLoc", "gloc"), ("WLoc", "wloc"), ("SigFLoc", "sigfdc"))
         try:
             with h5py.File(hdf5file, "r") as handle:
                 if group not in handle:
                     return 0
+                if local_scf and not isinstance(handle[group], h5py.Group):
+                    raise ValueError(f"{group}: restart checkpoint is not an HDF5 group")
+                if local_scf:
+                    itermax = min(itermax, handle[group].attrs.get("last_complete_iteration", itermax))
                 last = 0
                 for iteration in range(1, int(itermax) + 1):
                     paths = [
                         f"{group}/G/gkf.{iteration}",
                         f"{group}/G/mu.{iteration}",
-                        f"{group}/W/wkf.{iteration}",
-                        f"{group}/SigH/sigh_mixed.k.{iteration}",
-                        f"{group}/SigF/sigf_mixed.k.{iteration}",
                     ]
+                    if group != "dmft":
+                        paths.append(f"{group}/W/wkf.{iteration}")
+                    if not local_scf:
+                        paths.extend((
+                            f"{group}/SigH/sigh_mixed.k.{iteration}",
+                            f"{group}/SigF/sigf_mixed.k.{iteration}",
+                        ))
                     for key in keys:
                         paths.extend(
                             f"{group}/{subgroup}/{stem}.{iteration}.{key}"
-                            for subgroup, stem in (
-                                ("GLoc", "gloc"), ("WLoc", "wloc"),
-                                ("GImp", "gimp"), ("SigHImp", "sighimp"),
-                                ("SigFImp", "sigfimp"), ("SigCImp", "sigimp"),
-                                ("Chi", "chi"), ("PImp", "pimp"),
-                                ("WImp", "wimp"),
-                                ("SigFLoc", "sigfdc"),
-                            )
+                            for subgroup, stem in impurity_outputs
                         )
+                        if local_scf:
+                            # These local projections belong to the input of this iteration.
+                            paths.append(f"{group}/GLoc/gloc.{iteration - 1}.{key}")
+                            if group == "edmft":
+                                paths.extend((
+                                    f"{group}/WLoc/wloc.{iteration - 1}.{key}",
+                                    f"{group}/BWeiss/bweiss.{iteration}.{key}_correlated",
+                                ))
                     if not all(path in handle and isinstance(handle[path], h5py.Dataset)
                                for path in paths):
                         break
                     last = iteration
                 return last
         except OSError as exc:
+            if local_scf:
+                raise
             logger.warning("[restart] cannot inspect %s: %s", hdf5file, exc)
             return 0
 
     @staticmethod
     def AlignMixingHistory(hdf5file, group, keys, resume_iter):
         """Keep histories at the resume point; reset only torn components."""
-        components = {
-            "global": ("sigh", "sigf", "siggwc", "pol"),
-            **{str(key): (
-                "sigfdc", "siggwcdc", "pdc", "bweiss",
-                "sighimp", "sigfimp", "sigimp", "pimp",
-            ) for key in keys},
-        }
+        saved_folds = {}
+        if group in ("dmft", "edmft"):
+            saved_folds = {
+                "sighimp": ("SigHImp", "sighimp", ""),
+                "sigimp": ("SigCImp", "sigimp", ""),
+            }
+            if group == "edmft":
+                saved_folds.update({
+                    "pimp": ("PImp", "pimp", ""),
+                    "bweiss": ("BWeiss", "bweiss", "_correlated"),
+                })
+            components = {str(key): saved_folds for key in keys}
+        else:
+            components = {
+                "global": ("sigh", "sigf", "siggwc", "pol"),
+                **{str(key): (
+                    "sigfdc", "siggwcdc", "pdc", "bweiss",
+                    "sighimp", "sigfimp", "sigimp", "pimp",
+                ) for key in keys},
+            }
         actions = {}
         with h5py.File(hdf5file, "a") as handle:
             for key, names in components.items():
@@ -128,17 +162,27 @@ class IO:
                     snapshot_name = f"last.{resume_iter}"
                     snapshot = None if component is None else component.get(snapshot_name)
                     has_snapshot = isinstance(snapshot, h5py.Dataset)
-                    if component is None:
+                    fold = snapshot if has_snapshot else None
+                    if fold is None and name in saved_folds:
+                        subgroup, stem, suffix = saved_folds[name]
+                        saved = handle.get(f"{group}/{subgroup}/{stem}.{resume_iter}.{key}{suffix}")
+                        if isinstance(saved, h5py.Dataset):
+                            fold = saved
+                    if component is None and fold is None:
                         action = "absent"
-                    elif ("last" in component and last_iter is not None
+                    elif (component is not None and "last" in component and last_iter is not None
                           and int(last_iter) == resume_iter
-                          and (not has_snapshot or np.array_equal(
-                              component["last"][()], snapshot[()]))):
+                          and (fold is None or np.array_equal(component["last"][()], fold[()]))):
                         action = "kept"
-                    elif has_snapshot:
-                        IO._write_mixing_dataset(component, "last", snapshot[()])
+                    elif fold is not None:
+                        if component is None:
+                            component = IO.Group(handle, group, "Mixing", key, name)
+                        value = fold[()]
+                        IO._write_mixing_dataset(component, "last", value)
+                        if not has_snapshot:
+                            IO._write_mixing_dataset(component, snapshot_name, value)
                         component.attrs["last_iter"] = resume_iter
-                        component.attrs["shape"] = np.asarray(snapshot.shape, dtype=np.int64)
+                        component.attrs["shape"] = np.asarray(value.shape, dtype=np.int64)
                         for child in list(component):
                             if (child.startswith("last.") and child[5:].isdigit()
                                     and int(child[5:]) > resume_iter):

@@ -5,6 +5,7 @@ import math
 import os
 import sys
 import time
+from numbers import Integral
 
 import h5py
 
@@ -13,6 +14,7 @@ from .Crystal import Crystal
 from .utility.DLR import DLR
 
 logger = logging.getLogger("QAssemble")
+_DEFAULT_NSCF = 100
 
 
 class Run:
@@ -182,7 +184,7 @@ class Run:
         control["run"]["NPulay"] = int(ini.get("NPulay", min_scf))
         control["run"]["mixing_method"] = control["run"]["MixingMethod"]
         control["run"]["npulay"] = control["run"]["NPulay"]
-        control["run"]["nscf"] = ini.get("NSCF", 100)
+        control["run"]["nscf"] = ini.get("NSCF", _DEFAULT_NSCF)
         control["run"]["cw"] = ini.get("ConstantW", 1.0)
         mu_search_ecut = float(ini.get("MuSearchEcut", ini.get("Ecut", 10.0)))
         control["run"]["Ecut"] = mu_search_ecut
@@ -419,12 +421,31 @@ class Run:
     def CompareDict(self, d1: dict, d2: dict):
 
         check = []
+        requested = d2.get("Control", {})
+        method = requested.get("Method")
+        local_restart = method in ("dmft", "edmft") and requested.get("Mode") in (
+            "Auto", "Restart",
+        )
+        if local_restart:
+            saved = d1.get("Control", {})
+            if saved.get("Method") != method:
+                return [0]
+            old_limit = saved.get("NSCF", _DEFAULT_NSCF)
+            new_limit = requested.get("NSCF", _DEFAULT_NSCF)
+            if old_limit != new_limit and not (
+                isinstance(old_limit, Integral) and not isinstance(old_limit, bool)
+                and isinstance(new_limit, Integral) and not isinstance(new_limit, bool)
+                and new_limit > old_limit
+            ):
+                return [0]
 
         for key in d2.keys():
             for key2 in d2[key].keys():
                 if key2 in ("Method", "Mode") or (
                     key == "Control" and key2 in ("CTQMCMPIRanks", "MeasureMPIRanks")
                 ):
+                    continue
+                elif local_restart and key == "Control" and key2 == "NSCF":
                     continue
                 elif key not in d1 or key2 not in d1[key] or d1[key][key2] == d2[key][key2]:
                     check.append(1)

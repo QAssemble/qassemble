@@ -1,4 +1,5 @@
 import copy
+import json
 import logging
 import os
 import numpy as np
@@ -53,6 +54,9 @@ class CorrelationFunction(object):
         ft = control['ft']
         self.crystal = Crystal(cry=cry)
         self.dlr = DLR(ft)
+        method = control["run"].get("method")
+        if method in ("dmft", "edmft"):
+            self._check_local_restart_basis(method)
 
         
         onebody = control["ham"].get("onebody")
@@ -374,6 +378,7 @@ class CorrelationFunction(object):
         projector = Projector(basisindex=self.crystal._basis_index,impdict=copy.deepcopy(impdict),equiv=copy.deepcopy(equiv),)
         problem_keys = list(projector.fprojector.keys())
         self.vbare.vloc.projector=projector
+        resume = self._local_resume_iteration(group, problem_keys, itermax)
         
         sigmah_current = None
         sigmaf_current = None
@@ -387,7 +392,14 @@ class CorrelationFunction(object):
             group=group,
             **self._mu_search_kwargs(),
         )
-        green.Save('gkf_ini', scf=False)
+        if resume:
+            self._restore_green(green, group, resume, exact=True)
+            prev_sigc = self._restore_local_sigc(group, resume, projector)
+            sigmah_current, sigmaf_current, sigc_current = (
+                prev_sigc.sigh, prev_sigc.sigf, prev_sigc.sigimp
+            )
+        else:
+            green.Save('gkf_ini', scf=False)
 
         mix = self.control["run"]["mix"]
         min_iter = self.conv.min_iter
@@ -398,9 +410,9 @@ class CorrelationFunction(object):
             logger.warning(f"nscf={itermax} <= min_iter={min_iter}; delta convergence "
                            f"cannot trigger break. Loop will run to max_iter.")
 
-        self.conv.Start()
+        diag_prev_by_key = self._start_local_convergence(group, problem_keys, resume)
 
-        for iter in range(1, itermax+1):
+        for iter in range(resume + 1, itermax+1):
             sigc = SigC(crystal=self.crystal, dlr=self.dlr)
 
             gcheck = 0.0
@@ -502,6 +514,7 @@ class CorrelationFunction(object):
                 )
 
             green_next.Save('gkf')
+            self._mark_local_complete(group, iter)
 
             converged = False
             gcheck = float("nan")
@@ -596,6 +609,7 @@ class CorrelationFunction(object):
         self.vbare.vloc.projector = projector
         if hasattr(self.vbare.vloc, "BuildProjection"):
             self.vbare.vloc.BuildProjection(projector)
+        resume = self._local_resume_iteration(group, problem_keys, itermax)
 
         sigmah_current = None
         sigmaf_current = None
@@ -609,7 +623,16 @@ class CorrelationFunction(object):
             group=group,
             **self._mu_search_kwargs(),
         )
-        green.Save('gkf_ini', scf=False)
+        if resume:
+            self._restore_green(green, group, resume, exact=True)
+            prev_sigc = self._restore_local_sigc(group, resume, projector)
+            sigmah_current, sigmaf_current, sigc_current = (
+                prev_sigc.sigh, prev_sigc.sigf, prev_sigc.sigimp
+            )
+            with h5py.File(hdf5file, "r") as handle:
+                pimp = np.asfortranarray(handle[f"{group}/PImp/pimp.{resume}.{impurity_key}"][()])
+        else:
+            green.Save('gkf_ini', scf=False)
 
         mix = self.control["run"]["mix"]
         min_iter = self.conv.min_iter
@@ -622,8 +645,7 @@ class CorrelationFunction(object):
                 f"cannot trigger break. Loop will run to max_iter."
             )
 
-        self.conv.Start()
-        diag_prev_by_key = None
+        diag_prev_by_key = self._start_local_convergence(group, problem_keys, resume)
 
         # Bare bosonic lattice state used only to construct the first
         # impurity bath.  Subsequent W updates are made next to green_next.
@@ -637,9 +659,17 @@ class CorrelationFunction(object):
             group=group,
             iteration=0,
         )
-        wlat.Save('wkf')
+        if resume:
+            self._restore_wlat(wlat, group, resume)
+            if resume == itermax:
+                self.green, self.sigc, self.w = green, prev_sigc, wlat
+                return
+        else:
+            wlat.Save('wkf')
+        if self.control["run"].get("mode") in ("Auto", "Restart"):
+            self._rewind_edmft_cache(resume, impurity_key)
 
-        for iter in range(1, itermax + 1):
+        for iter in range(resume + 1, itermax + 1):
             sigc = SigC(crystal=self.crystal, dlr=self.dlr)
             diag_by_key = {}
 
@@ -655,6 +685,16 @@ class CorrelationFunction(object):
                     iteration=iter - 1,
                     scf=True,
                 )
+                eimp = EImp(
+                    crystal=self.crystal,
+                    projector=projector,
+                    key=key,
+                    hamtb=self.niham.k,
+                    mu=green.mu,
+                    hdf5file=hdf5file,
+                    group=group,
+                    iteration=iter,
+                )
                 sighloc = None
                 sigfloc = None
                 sigcloc = None
@@ -668,16 +708,6 @@ class CorrelationFunction(object):
                 print(
                     f"[EDMFT Hyb-build] key={key}, "
                     f"sighloc[0]={sigh_sample}"
-                )                
-                eimp = EImp(
-                    crystal=self.crystal,
-                    projector=projector,
-                    key=key,
-                    hamtb=self.niham.k,
-                    mu=green.mu,
-                    hdf5file=hdf5file,
-                    group=group,
-                    iteration=iter,
                 )
                 eimp.Save('eimp')
 
@@ -803,7 +833,9 @@ class CorrelationFunction(object):
                 group=group,
                 iteration=iter,
             )
+            self._save_edmft_pimp_cache(iter, impurity_key)
             wlat_next.Save('wkf')
+            self._mark_local_complete(group, iter)
 
             converged = False
             gcheck = float("nan")
@@ -910,7 +942,131 @@ class CorrelationFunction(object):
 
             gc.collect()
 
-    def _restore_green(self, green, group, iteration):
+    def _check_local_restart_basis(self, group):
+        if (self.control["run"].get("mode") in ("Auto", "Restart")
+                and os.path.exists(self.hdf5path)):
+            with h5py.File(self.hdf5path, "r") as handle:
+                if group in handle:
+                    IO.CheckBasisFingerprint(handle, group, self.dlr)
+
+    def _local_resume_iteration(self, group, keys, itermax):
+        restarting = self.control["run"].get("mode") in ("Auto", "Restart")
+        if restarting:
+            self._check_local_restart_basis(group)
+            resume = IO.LastCompleteIteration(self.hdf5path, group, keys, itermax)
+            logger.info("[%s] resume iteration=%d", group.upper(), resume)
+        else:
+            resume = 0
+        with h5py.File(self.hdf5path, "a") as handle:
+            if not restarting or group not in handle:
+                IO.WriteBasisFingerprint(handle, group, self.dlr)
+                handle[group].attrs["last_complete_iteration"] = 0
+        return resume
+
+    def _mark_local_complete(self, group, iteration):
+        # On a reused FromScratch prefix, old datasets beyond this commit are stale.
+        with h5py.File(self.hdf5path, "a") as handle:
+            handle[group].attrs["last_complete_iteration"] = iteration
+
+    def _restore_local_sigc(self, group, iteration, projector):
+        sigc = SigC(crystal=self.crystal, dlr=self.dlr)
+        with h5py.File(self.hdf5path, "r") as handle:
+            for key in projector.fprojector:
+                suffix = f".{iteration}.{key}"
+                sigc.ImpEmbedding(
+                    sighimp=np.asfortranarray(handle[f"{group}/SigHImp/sighimp{suffix}"][()]),
+                    sigfimp=np.asfortranarray(handle[f"{group}/SigFImp/sigfimp{suffix}"][()]),
+                    sigimp=np.asfortranarray(handle[f"{group}/SigCImp/sigimp{suffix}"][()]),
+                    projector=projector,
+                    key=key,
+                )
+        sigc()
+        return sigc
+
+    def _start_local_convergence(self, group, keys, resume):
+        if not resume:
+            self.conv.Start()
+            return None
+
+        IO.AlignMixingHistory(self.hdf5path, group, keys, resume)
+        # The legacy local loops report n only after computing n+1.
+        self.conv.Resume(resume - 1)
+        diagnostics = {}
+        ctqmc = os.path.join(os.path.dirname(self.hdf5path), "ctqmc")
+        with h5py.File(self.hdf5path, "r") as handle:
+            if resume > 1:
+                mu = handle[f"{group}/G/mu.{resume - 1}"][()]
+                self.conv.seed_prev("mu", float(mu), kind="scalar")
+            for key in keys:
+                path = os.path.join(ctqmc, f"impurity_{resume}_{key}", "params.obs.json")
+                try:
+                    with open(path) as stream:
+                        obs = json.load(stream)["partition"]
+                    hist = np.asarray(obs["expansion histogram"], dtype=float)
+                    bins = np.arange(hist.size, dtype=float)
+                    total = sum(hist)
+                    if total <= 0:
+                        raise ValueError("empty expansion histogram")
+                    mean = sum(bins * hist) / total
+                    diagnostics[key] = diag = {
+                        "nimp": float(np.sum(obs["scalar"]["N"])),
+                        "sign": float(np.mean(obs["sign"])),
+                        "histo_m1": float(mean),
+                        "histo_m2": float(sum((bins - mean)**2 * hist) / total),
+                    }
+                except (OSError, ValueError, KeyError, TypeError):
+                    logger.info("[%s] previous CTQMC diagnostics unavailable: %s", group, path)
+                    continue
+                guard = handle.get(f"{group}/SigImpGuard/{key}/metrics.{resume}")
+                if guard is not None:
+                    diag["sigimp_guard_failed"] = float(guard.attrs.get("guard_status") == "failed")
+                    diag["sigimp_guard_used_fallback"] = float(guard.attrs.get("used_fallback", 0))
+                    for name in ("raw_roughness", "err_mean", "err_max", "max_positive_imag"):
+                        if name in guard.attrs:
+                            diag[f"sigimp_{name}"] = float(guard.attrs[name])
+        return diagnostics
+
+    def _save_edmft_pimp_cache(self, iteration, key):
+        # The public pimp snapshot is mixed, but the fallback uses pre-mix PImp.
+        with h5py.File(self.hdf5path, "a") as handle:
+            cache = handle.get("edmft/PImp")
+            name = f"pimp_brd_prev.{key}"
+            if cache is not None and name in cache:
+                IO.CreateDataset(cache, f"pimp_brd.{iteration}.{key}", cache[name][()])
+
+    def _rewind_edmft_cache(self, resume, key):
+        with h5py.File(self.hdf5path, "a") as handle:
+            group = handle["edmft"]
+            pimp_snapshot = f"pimp_brd.{resume}.{key}"
+            if (resume and f"PImp/pimp_brd_prev.{key}" in group
+                    and f"PImp/{pimp_snapshot}" not in group
+                    and f"BWeiss/bweiss.{resume + 1}.{key}_to_solver" in group):
+                raise RuntimeError(
+                    "EDMFT torn legacy checkpoint lacks the completed pre-mix PImp cache"
+                )
+            for subgroup, stem, suffix in (
+                ("BWeiss", "bweiss", "_correlated"),
+                ("Chi", "chi", ""),
+                ("PImp", "pimp", ""),
+            ):
+                cache = group.get(subgroup)
+                if cache is None:
+                    continue
+                name = f"{stem}_brd_prev.{key}"
+                if not resume:
+                    if name in cache:
+                        del cache[name]
+                    continue
+                if stem == "pimp":
+                    snapshot = pimp_snapshot
+                    if snapshot not in cache and name in cache:
+                        IO.CreateDataset(cache, snapshot, cache[name][()])
+                else:
+                    snapshot = f"{stem}.{resume}.{key}{suffix}"
+                if snapshot in cache:
+                    IO.CreateDataset(cache, name, cache[snapshot][()])
+
+    def _restore_green(self, green, group, iteration, *, exact=False):
         path = f"{group}/G/gkf.{iteration}"
         mu_path = f"{group}/G/mu.{iteration}"
         with h5py.File(self.hdf5path, "r") as handle:
@@ -918,12 +1074,22 @@ class CorrelationFunction(object):
             mu = np.asarray(handle[mu_path][()])
         if saved.shape != self.greenbare.kf.shape:
             raise ValueError(f"{path}: shape {saved.shape} != {self.greenbare.kf.shape}")
+        if exact and not np.isfinite(saved).all():
+            raise ValueError(f"{path}: non-finite checkpoint Green function")
         if mu.size != 1 or not np.isfinite(mu).all():
             raise ValueError(f"{mu_path}: expected one finite chemical potential")
         green.mu = float(mu.reshape(-1)[0])
         # UpdateMu reconstructs kf from the zero-mu Green function.
         green.gkfmu0 = green.Dyson(saved, green.ChemEmbedding(green.mu))
-        green.UpdateMu()
+        if exact:
+            # Reusing the saved bath input avoids a second Dyson solve at mu.
+            green.kf = saved
+            green.kt = green.F2T(saved)
+            green.rf = green.K2R(saved)
+            green.rt = green.K2R(green.kt)
+            green.Occ()
+        else:
+            green.UpdateMu()
         return green
 
     def _restore_wlat(self, wlat, group, iteration):
