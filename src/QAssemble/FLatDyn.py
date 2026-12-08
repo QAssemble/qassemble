@@ -31,55 +31,13 @@ class FLatDyn(object):
         self._fermion_phase_cache_k2r = self._get_fermion_phaseK2R()
         self._fermion_phase_cache_r2k = self._get_fermion_phaseR2K()
 
-    def _kr_global_indices(self, loc2glob_key: str, nloc: int) -> list:
-
-        if not self.node.parallel:
-            return list(range(nloc))
-
-        from .utility.MPIManager import MPIFunction
-
-        mf = MPIFunction()
-        rank = self.node["commk"].Get_rank()
-        loc2glob = self.node[loc2glob_key]
-
-        idx = []
-        for iloc in range(nloc):
-            _, iglob = mf.KRLocal2Global([rank, iloc], loc2glob)
-            idx.append(iglob)
-
-        return idx
-
-    def _get_local_kfrac(self, nk: int = None) -> np.ndarray:
-
-        nk_global = len(self.crystal.kpoint)
-
-        if not self.node.parallel:
-            if nk is None:
-                nk = nk_global
-            if nk != nk_global:
-                raise ValueError(
-                    f"Serial FLatDyn expected k-axis length {nk_global}, got {nk}."
-                )
-            return np.array(self.crystal.kpoint[:nk], dtype=float, copy=True)
-
-        rank = self.node["commk"].Get_rank()
-        nk_local = len(self.node["kloc2glob"][rank])
-
-        if nk is None:
-            nk = nk_local
-        if nk != nk_local:
-            raise ValueError(
-                f"Parallel FLatDyn expected local k-axis length {nk_local}, got {nk}."
-            )
-
-        kglob = self._kr_global_indices("kloc2glob", nk)
-        return np.array(self.crystal.kpoint[kglob], dtype=float, copy=True)
-
     def _get_fermion_phaseK2R(self, nk: int = None) -> np.ndarray:
 
         basis_orb = self.crystal.basisf[self.crystal.forb2atom]
 
-        kfrac = self._get_local_kfrac(nk)
+        if nk is not None and nk != self.node.nk_local:
+            raise ValueError(f"FLatDyn expected k-axis length {self.node.nk_local}, got {nk}.")
+        kfrac = self.crystal.kpoint[self.node.klocal]
 
         kv = kfrac @ basis_orb.T
 
@@ -94,7 +52,9 @@ class FLatDyn(object):
 
         basis_orb = self.crystal.basisf[self.crystal.forb2atom]
 
-        kfrac = self._get_local_kfrac(nk)
+        if nk is not None and nk != self.node.nk_local:
+            raise ValueError(f"FLatDyn expected k-axis length {self.node.nk_local}, got {nk}.")
+        kfrac = self.crystal.kpoint[self.node.klocal]
 
         kv = kfrac @ basis_orb.T
 
@@ -118,180 +78,6 @@ class FLatDyn(object):
             return self._fermion_phase_cache_r2k
 
         return self._get_fermion_phaseR2K(nk)
-
-    def _nk_global(self) -> int:
-
-        return len(self.crystal.kpoint)
-
-    def _nk_local(self, matin: np.ndarray = None) -> int:
-
-        if matin is not None:
-            return matin.shape[3]
-
-        if not self.node.parallel:
-            return self._nk_global()
-
-        rank = self.node["commk"].Get_rank()
-        return len(self.node["kloc2glob"][rank])
-
-    def _allreduce_scalar(self, value: float, op=None) -> float:
-
-        if not self.node.parallel:
-            return value
-
-        return self.node["commk"].allreduce(value, op=op)
-
-    def _allreduce_array(self, matin: np.ndarray) -> np.ndarray:
-
-        if not self.node.parallel:
-            return np.array(matin, dtype=np.complex128, copy=True)
-
-        from mpi4py import MPI
-
-        commk = self.node["commk"]
-        matloc = np.ascontiguousarray(matin, dtype=np.complex128)
-        matout = np.zeros_like(matloc)
-        commk.Allreduce(matloc, matout, op=MPI.SUM)
-
-        return matout
-
-    def _slice_local_k(self, matin: np.ndarray) -> np.ndarray:
-
-        mat = np.array(matin, dtype=np.complex128, copy=True)
-
-        if not self.node.parallel:
-            return mat
-
-        nk_local = self._nk_local()
-        nk_global = self._nk_global()
-
-        if mat.shape[3] == nk_local:
-            return mat
-
-        if mat.shape[3] != nk_global:
-            raise ValueError(
-                f"Expected k-axis length {nk_local} (local) or {nk_global} (global), got {mat.shape[3]}."
-            )
-
-        kglob = self._kr_global_indices("kloc2glob", nk_local)
-        return np.asfortranarray(np.take(mat, kglob, axis=3))
-
-    def _gather_global_k(self, matin: np.ndarray) -> np.ndarray:
-
-        mat = np.array(matin, dtype=np.complex128, copy=True)
-
-        if not self.node.parallel:
-            return mat
-
-        commk = self.node["commk"]
-        rank = commk.Get_rank()
-        idx_local = self._kr_global_indices("kloc2glob", mat.shape[3])
-
-        gathered_idx = commk.gather(idx_local, root=0)
-        gathered_mat = commk.gather(mat, root=0)
-
-        if rank != 0:
-            return None
-
-        shape_global = list(mat.shape)
-        shape_global[3] = self._nk_global()
-        matout = np.zeros(shape_global, dtype=np.complex128)
-
-        for idx_rank, mat_rank in zip(gathered_idx, gathered_mat):
-            matout[:, :, :, idx_rank, ...] = mat_rank
-
-        return matout
-
-    def _gather_ft_on_fermion_root(
-        self, matin: np.ndarray, ndim: int, loc_dict_key: str
-    ) -> np.ndarray:
-
-        mat = np.asfortranarray(matin, dtype=np.complex128)
-
-        if not self.node.parallel:
-            return mat
-
-        if "commfermion" not in self.node or loc_dict_key not in self.node:
-            return mat
-
-        commf = self.node["commfermion"]
-        rankf = commf.Get_rank()
-        loc_dict = self.node[loc_dict_key]
-        nloc = len(loc_dict[rankf])
-
-        if mat.shape[-1] == ndim:
-            if rankf == 0:
-                return mat
-            return None
-
-        if mat.shape[-1] != nloc:
-            raise ValueError(
-                f"Expected FT-axis length {nloc} (local) or {ndim} (global), got {mat.shape[-1]}."
-            )
-
-        idx_local = [loc_dict[rankf][iloc] for iloc in range(nloc)]
-        gathered_idx = commf.gather(idx_local, root=0)
-        gathered_mat = commf.gather(mat, root=0)
-
-        if rankf != 0:
-            return None
-
-        shape_global = list(mat.shape)
-        shape_global[-1] = ndim
-        matout = np.zeros(shape_global, dtype=np.complex128)
-
-        for idx_rank, mat_rank in zip(gathered_idx, gathered_mat):
-            matout[..., idx_rank] = mat_rank
-
-        return np.asfortranarray(matout)
-
-    def _gather_global_r_on_k_root(self, matin: np.ndarray) -> np.ndarray:
-
-        mat = np.asfortranarray(matin, dtype=np.complex128)
-
-        if not self.node.parallel:
-            return mat
-
-        commk = self.node["commk"]
-        rankk = commk.Get_rank()
-        idx_local = self._kr_global_indices("rloc2glob", mat.shape[-2])
-
-        gathered_idx = commk.gather(idx_local, root=0)
-        gathered_mat = commk.gather(mat, root=0)
-
-        if rankk != 0:
-            return None
-
-        shape_global = list(mat.shape)
-        shape_global[-2] = len(self.crystal.kpoint)
-        matout = np.zeros(shape_global, dtype=np.complex128)
-
-        for idx_rank, mat_rank in zip(gathered_idx, gathered_mat):
-            matout[..., idx_rank, :] = mat_rank
-
-        return np.asfortranarray(matout)
-
-    def _scatter_global_r_from_k_root(self, matin: np.ndarray) -> np.ndarray:
-
-        if not self.node.parallel:
-            return np.asfortranarray(matin, dtype=np.complex128)
-
-        commk = self.node["commk"]
-        rankk = commk.Get_rank()
-        payload = None
-
-        if rankk == 0:
-            payload = []
-            for irank in range(commk.Get_size()):
-                idx = [
-                    self.node["rloc2glob"][irank][iloc]
-                    for iloc in range(len(self.node["rloc2glob"][irank]))
-                ]
-                payload.append(np.asfortranarray(np.take(matin, idx, axis=-2)))
-
-        matloc = commk.scatter(payload, root=0)
-
-        return np.asfortranarray(matloc)
 
     def _t2f_serial(self, ftau: np.ndarray) -> np.ndarray:
 
@@ -404,7 +190,7 @@ class FLatDyn(object):
 
         matr = np.zeros((norb, norb, ns, nrk, nft), dtype=np.complex128)
         tempmat = copy.deepcopy(matk)
-        kglob = self._kr_global_indices("kloc2glob", nrk)
+        kglob = self.node.klocal
 
         for irk in range(nrk):
             for js in range(ns):
@@ -448,7 +234,7 @@ class FLatDyn(object):
             tempmat = Fourier.FLatDynR2K(matr, rkgrid)
 
         nkout = tempmat.shape[3]
-        kglob = self._kr_global_indices("kloc2glob", nkout)
+        kglob = self.node.klocal
 
         for irk in range(nkout):
             for js in range(ns):
@@ -512,7 +298,7 @@ class FLatDyn(object):
         elif hasattr(self, "gbare") and self.gbare is not None:
             nrk = self.gbare.shape[3]
         else:
-            nrk = self._nk_local()
+            nrk = self.node.nk_local
         nft = len(self.dlr.omega)#self.ft.size
 
         chem = np.zeros((norb,norb,ns,nrk,nft),dtype=np.complex128)
@@ -523,7 +309,7 @@ class FLatDyn(object):
     
     def StcEmbedding(self, matin : np.ndarray) -> np.ndarray:
 
-        matloc = self._slice_local_k(matin)
+        matloc = self.node.slice_kr(np.array(matin, dtype=np.complex128, copy=True), 3, "k")
         norb = len(self.crystal.find)
         ns = self.crystal.ns
         nrk = matloc.shape[3]
@@ -759,10 +545,16 @@ class GreenInt(FLatDyn):
             sys.exit()
         super().__init__(crystal, dlr, node)
         self.flatstc = FLatStc(crystal=crystal, node=self.node)
-        self.gbare = self._slice_local_k(greenbare)
-        self.sigmah = None if sigmah is None else self._slice_local_k(sigmah)
-        self.sigmaf = None if sigmaf is None else self._slice_local_k(sigmaf)
-        self.sigmac = None if sigmagwc is None else self._slice_local_k(sigmagwc)
+        self.gbare = self.node.slice_kr(np.array(greenbare, dtype=np.complex128, copy=True), 3, "k")
+        self.sigmah = None if sigmah is None else self.node.slice_kr(
+            np.array(sigmah, dtype=np.complex128, copy=True), 3, "k"
+        )
+        self.sigmaf = None if sigmaf is None else self.node.slice_kr(
+            np.array(sigmaf, dtype=np.complex128, copy=True), 3, "k"
+        )
+        self.sigmac = None if sigmagwc is None else self.node.slice_kr(
+            np.array(sigmagwc, dtype=np.complex128, copy=True), 3, "k"
+        )
         norb, _, ns, nk, nfreq = self.gbare.shape
         ntau = len(self.dlr.tauF)
         self.kf = np.zeros((norb, norb, ns, nk, nfreq), dtype=np.complex128)
@@ -828,7 +620,7 @@ class GreenInt(FLatDyn):
         norb = len(self.crystal.find)
         ns = self.crystal.ns
         nk_local = self.kt.shape[3]
-        nk_global = self._nk_global()
+        nk_global = self.node.nk
         
         
         occk = np.zeros((norb,norb,ns,nk_local),dtype=np.complex128)
@@ -853,7 +645,11 @@ class GreenInt(FLatDyn):
 
         
         occ_local = occk.sum(axis=3)
-        occ = self._allreduce_array(occ_local) / nk_global
+        if self.node.parallel:
+            occ = self.node.allreduce_k(occ_local)
+        else:
+            occ = np.array(occ_local, dtype=np.complex128, copy=True)
+        occ = occ / nk_global
         self.occ = occ
         self.occk = occk
         
@@ -884,7 +680,7 @@ class GreenInt(FLatDyn):
     def _num_of_e_from_g0inv(self, g0inv_cache: np.ndarray, mu: np.float64) -> np.float64:
 
         norb = len(self.crystal.find)
-        nk_global = self._nk_global()
+        nk_global = self.node.nk
         nfreq = len(self.dlr.omega)
 
         # Use cached G0inv: G(mu) = (G0inv + mu*I)^{-1}
@@ -928,14 +724,18 @@ class GreenInt(FLatDyn):
         norb = len(self.crystal.find)
         g0_batch = np.moveaxis(self.gkfmu0, (0, 1), (-2, -1))
         g0inv_batch = np.linalg.inv(g0_batch.reshape(-1, norb, norb)).reshape(g0_batch.shape)
-        self._g0inv_cache = self._gather_global_k(np.moveaxis(g0inv_batch, (-2, -1), (0, 1)))
+        g0inv = np.moveaxis(g0inv_batch, (-2, -1), (0, 1))
+        if self.node.parallel:
+            self._g0inv_cache = self.node.gather_kr(g0inv, 3, "k", order="C")
+        else:
+            self._g0inv_cache = np.array(g0inv, dtype=np.complex128, copy=True)
         self._tau_beta_cache = np.array([self._tau_beta], dtype=np.float64)
 
         diag = None
         if self.sigmah is not None:
-            k_indices = self._kr_global_indices("kloc2glob", self.sigmah.shape[3])
-            if 0 in k_indices:
-                diag = np.real(np.diagonal(self.sigmah[:, :, 0, k_indices.index(0)]))
+            k0 = np.flatnonzero(self.node.klocal[:self.sigmah.shape[3]] == 0)
+            if k0.size:
+                diag = np.real(np.diagonal(self.sigmah[:, :, 0, k0[0]]))
             if self.node.parallel:
                 diags = commk.gather(diag, root=0)
                 if root:
@@ -1007,7 +807,7 @@ class SigmaGWC(FLatDyn):
             sys.exit()
 
         norb, _, ns, nr_local, nfreq = green.shape
-        nk_local = self._nk_local()
+        nk_local = self.node.nk_local
         ntau = len(self.dlr.tauF)
         self.rt = np.zeros((norb, norb, ns, nr_local, ntau), dtype=np.complex128)
         self.rf = np.zeros((norb, norb, ns, nr_local, nfreq), dtype=np.complex128)
@@ -1028,8 +828,8 @@ class SigmaGWC(FLatDyn):
                 f"SigmaGWC spin axes mismatch: green ns={ns}, wlat ns=({wlat.shape[2]}, {wlat.shape[3]})."
             )
         if self.node.parallel:
-            rank = self.node["commk"].Get_rank()
-            nr_expected = len(self.node["rloc2glob"][rank])
+            rank = self.node.commk.Get_rank()
+            nr_expected = self.node.nr_local
             if nr_local != nr_expected:
                 raise ValueError(
                     f"SigmaGWC expected local r-axis length {nr_expected} on rank {rank}, got {nr_local}."
@@ -1069,22 +869,20 @@ class SigmaGWC(FLatDyn):
         if not self.node.parallel:
             Wc = self.TauB2TauF(self.wlat)
         else:
-            commf = self.node["commfermion"]
+            commf = self.node.commf
             rankf = commf.Get_rank()
             wc_local = None
 
             if rankf == 0:
-                wlat_full_tau = self._gather_ft_on_fermion_root(
-                    self.wlat, len(self.dlr.tauB), "bloc"
-                )
-                wlat_global = self._gather_global_r_on_k_root(wlat_full_tau)
+                wlat_full_tau = self.node.gather_ft(self.wlat, len(self.dlr.tauB), "b")
+                wlat_global = self.node.gather_kr(wlat_full_tau, -2, "r")
 
-                if self.node["commk"].Get_rank() == 0:
+                if self.node.commk.Get_rank() == 0:
                     wc_global = self.TauB2TauF(wlat_global)
                 else:
                     wc_global = None
 
-                wc_local = self._scatter_global_r_from_k_root(wc_global)
+                wc_local = self.node.scatter_kr(wc_global, -2, "r")
 
             Wc = np.asfortranarray(commf.bcast(wc_local, root=0))
 
