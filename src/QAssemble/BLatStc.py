@@ -7,7 +7,6 @@ from typing import Optional
 
 import h5py
 import numpy as np
-from mpi4py import MPI
 
 from .BLocStc import VLoc
 from .Crystal import Crystal
@@ -44,23 +43,6 @@ class BLatStc(object):
 
         self._phase_cache = phase
         return phase
-
-    def _kr_global_indices(self, loc2glob_key: str, nloc: int) -> list:
-        if not self.node.parallel:
-            return list(range(nloc))
-
-        from .utility.MPIManager import MPIFunction
-
-        mf = MPIFunction()
-        rank = self.node["commk"].Get_rank()
-        loc2glob = self.node[loc2glob_key]
-
-        idx = []
-        for iloc in range(nloc):
-            _, iglob = mf.KRLocal2Global([rank, iloc], loc2glob)
-            idx.append(iglob)
-
-        return idx
 
     def Inverse(self, matin: np.ndarray) -> np.ndarray:
 
@@ -105,7 +87,7 @@ class BLatStc(object):
         from .utility.Fourier import FourierMPI
 
         phases = self._get_phase()
-        kglob = self._kr_global_indices("kloc2glob", matk.shape[4])
+        kglob = self.node.klocal[:matk.shape[4]]
         phases_local = phases[:, :, kglob]
         phase_view = phases_local[:, :, np.newaxis, np.newaxis, :]
         tempmat = np.empty_like(matk)
@@ -120,7 +102,7 @@ class BLatStc(object):
 
         phases = self._get_phase()
         tempk = FourierMPI.BLatStcR2K(matr, self.node)
-        kglob = self._kr_global_indices("kloc2glob", tempk.shape[4])
+        kglob = self.node.klocal[:tempk.shape[4]]
         phase_conj = np.conjugate(phases[:, :, kglob])[:, :, np.newaxis, np.newaxis, :]
         tempmat = np.empty_like(tempk)
         np.multiply(tempk, phase_conj, out=tempmat)
@@ -318,10 +300,7 @@ class BLatStc(object):
                             )
                             if abs(err) > 1.0e-6:
                                 logger.error(errmessage)
-                                if self.node.parallel:
-                                    MPI.COMM_WORLD.Abort(1)
-                                else:
-                                    sys.exit(1)
+                                self.node.abort(1)
         return None
 
     def R2KArb(self, matr: np.ndarray = None, kpoint: np.ndarray = None):  # R2KAny
@@ -481,16 +460,8 @@ class VBare(BLatStc):
 
         # 병렬이면 local k/r로 분산
         if self.node.parallel:
-            commk = self.node['commk']
-            rank = commk.Get_rank()
-
-            kloc2glob = self.node['kloc2glob']
-            local_kidx = [kloc2glob[rank][i] for i in range(len(kloc2glob[rank]))]
-            self.k = vbare_k[..., local_kidx]
-
-            rloc2glob = self.node['rloc2glob']
-            local_ridx = [rloc2glob[rank][i] for i in range(len(rloc2glob[rank]))]
-            self.r = vbare_r[..., local_ridx]
+            self.k = vbare_k[..., self.node.klocal]
+            self.r = vbare_r[..., self.node.rlocal]
         else:
             self.r = vbare_r
             self.k = vbare_k
