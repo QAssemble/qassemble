@@ -194,6 +194,11 @@ class Run:
         control["run"]["method"] = ini.get("Method")
         control["run"]["mode"]   = ini.get("Mode", "FromScratch")
 
+        # Explicit None is the default and cannot be stored as an HDF5 scalar.
+        NonLoc = ham["TwoBody"].get("NonLocal")
+        if isinstance(NonLoc, dict) and NonLoc.get("HartreeRef") is None:
+            NonLoc.pop("HartreeRef", None)
+
         # if control["run"}]
         if os.path.exists(control["run"]["fn"] + ".h5"):
             file = h5py.File(control["run"]["fn"] + ".h5", "r")
@@ -332,18 +337,23 @@ class Run:
         control["ham"]["coulomb"]["local"] = vlocparameter
 
         vnonlocparameter = None
-        NonLoc = ham["TwoBody"]["NonLocal"]
         if isinstance(NonLoc, dict):
             ohno = NonLoc.get("Ohno", False)
             jth = NonLoc.get("JTH", False)
             oy = NonLoc.get('OhnoYukawa', False)
             q0 = NonLoc.get("q0", 0.001)
+            ewald = NonLoc.get("Ewald", False)
+            hartreeref = NonLoc.get("HartreeRef", None)
         else:
             ohno = False
             jth = False
             oy = False
             q0 = 0.001
+            ewald = False
+            hartreeref = None
         control["ham"]["coulomb"]["q0"] = q0
+        control["ham"]["coulomb"]["ewald"] = ewald
+        control["ham"]["coulomb"]["hartreeref"] = hartreeref
         # print(jth)
         if ham["TwoBody"]["NonLocal"] == "None":
             control["ham"]["coulomb"]["nonlocal"] = vnonlocparameter
@@ -567,6 +577,8 @@ class Run:
                 ohnoyuka = oy,
                 hdf5file=fn + ".h5",
                 q0=control["ham"]["coulomb"]["q0"],
+                ewald=control["ham"]["coulomb"]["ewald"],
+                hartreeref=control["ham"]["coulomb"]["hartreeref"],
             )
             end = time.time()
             print("Hartree-Fock calculation finish")

@@ -71,8 +71,11 @@ class CorrelationFunction(object):
 
         return None
 
-    def HartreeFock(self, itermax : int, mix : float, hopping : dict = None,mode : str = "FromScratch", onsite : dict = None, spin : bool = False, valley : bool = False, avalley : bool = False, site : bool = False, asite : bool = False, aferro : bool = False, loccoulomb : dict = None, nonloccoulomb : list = None, ohno : bool = False, jth : bool = False, ohnoyuka : bool = False, hdf5file : str = 'glob.h5', group : str = 'hf', q0: float = 0.001):
+    def HartreeFock(self, itermax : int, mix : float, hopping : dict = None,mode : str = "FromScratch", onsite : dict = None, spin : bool = False, valley : bool = False, avalley : bool = False, site : bool = False, asite : bool = False, aferro : bool = False, loccoulomb : dict = None, nonloccoulomb : list = None, ohno : bool = False, jth : bool = False, ohnoyuka : bool = False, hdf5file : str = 'glob.h5', group : str = 'hf', q0: float = 0.001, ewald: bool = False, hartreeref: str = None):
         """Run the self-consistent Hartree-Fock workflow."""
+
+        if hartreeref not in (None, 'n0'):
+            raise ValueError("hartreeref must be None or 'n0'.")
 
         errmessage = "missing input for HF calculation"
         if (hopping==None):
@@ -85,19 +88,18 @@ class CorrelationFunction(object):
         if (mode == 'FromScratch'):
             
             h0 = H0(self.crystal,hopping=hopping,onsite=onsite,hdf5file=hdf5file,group=group)
-            v = V(crystal=self.crystal,orboption=loccoulomb,intamp=nonloccoulomb,ohno=ohno,jth=jth,ohnoyuka=ohnoyuka,hdf5file=hdf5file,group=group,q0=q0)
+            v = V(crystal=self.crystal,orboption=loccoulomb,intamp=nonloccoulomb,ohno=ohno,jth=jth,ohnoyuka=ohnoyuka,hdf5file=hdf5file,group=group,q0=q0,ewald=ewald)
             self.v = v
 
         elif (mode == 'Restart'):
             group = group + '_restart'
             h0 = H0(self.crystal,hopping=hopping,onsite=onsite,hdf5file=hdf5file,group=group)
-            v = V(crystal=self.crystal,orboption=loccoulomb,intamp=nonloccoulomb,ohno=ohno,jth=jth,ohnoyuka=ohnoyuka,hdf5file=hdf5file,group=group,q0=q0)
+            v = V(crystal=self.crystal,orboption=loccoulomb,intamp=nonloccoulomb,ohno=ohno,jth=jth,ohnoyuka=ohnoyuka,hdf5file=hdf5file,group=group,q0=q0,ewald=ewald)
             self.v = v
 
-
-
-
-
+        if hartreeref == 'n0':
+            occ0 = H(crystal=self.crystal, h0=h0.k, beta=self.dlr.beta, hdf5file=hdf5file, group=group).occ
+            v_hartree = v.vhartree[..., None]
         h_mixer, f_mixer = Mixing(), Mixing()
         for iter in range(1, itermax+1):
             if iter==1:
@@ -129,7 +131,10 @@ class CorrelationFunction(object):
                 fockold = None
 
             print(hold.occ)
-            sigh = SigH(crystal=self.crystal,occ=hold.occ,v=v.k,hdf5file=hdf5file,group=group)
+            if hartreeref == 'n0':
+                sigh = SigH(crystal=self.crystal, occ=hold.occ - occ0, v=v_hartree, hdf5file=hdf5file, group=group)
+            else:
+                sigh = SigH(crystal=self.crystal,occ=hold.occ,v=v.k,hdf5file=hdf5file,group=group)
             sigh.k = h_mixer(iter=iter, mix=mix, Fnew=sigh.k, Fold=hartreeold)
             if (iter % 50 == 0):
                 sigh.Save(f'sigh.{iter}')
