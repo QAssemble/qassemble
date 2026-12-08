@@ -57,7 +57,7 @@ class CorrelationFunction(object):
         tempmat = abs(mat1-mat2)
         check = tempmat.max()
         if self.node.parallel:
-            check = MPI.COMM_WORLD.allreduce(check, op=MPI.MAX)
+            check = self.node.world.allreduce(check, op=MPI.MAX)
         return check
 
     def TightBinding(self, hopping : dict = None, onsite : dict = None, spin : bool = False, site : bool = False, valley : bool = False, hdf5file : str = 'glob.h5'):
@@ -202,7 +202,7 @@ class CorrelationFunction(object):
                     if not self.node.parallel:
                         hk = load_saved_dataset(**read_hk)
                     else:
-                        world = MPI.COMM_WORLD
+                        world = self.node.world
                         hk, error = None, None
                         if world.Get_rank() == 0:
                             try:
@@ -212,19 +212,14 @@ class CorrelationFunction(object):
                         hk, error = world.bcast((hk, error), root=0)
                         if error is not None:
                             raise error
-                        rank = self.node["commk"].Get_rank()
-                        loc_to_glob = self.node["kloc2glob"][rank]
-                        nk_local = len(loc_to_glob)
-                        nk_global = len(self.crystal.kpoint)
-                        if hk.shape[3] == nk_global:
-                            hk = np.asfortranarray(
-                                np.take(hk, [loc_to_glob[i] for i in range(nk_local)], axis=3)
-                            )
-                        elif hk.shape[3] != nk_local:
+                        nk_local = self.node.nk_local
+                        nk_global = self.node.nk
+                        if hk.shape[3] not in (nk_local, nk_global):
                             raise ValueError(
                                 f"Restart Hamiltonian k-axis length {hk.shape[3]} does not match "
                                 f"local nk {nk_local} or global nk {nk_global}."
                             )
+                        hk = self.node.slice_kr(hk, 3, "k", global_first=True)
                     hold = Hamiltonian(
                         crystal=self.crystal,
                         node=self.node,
@@ -350,12 +345,8 @@ class CorrelationFunction(object):
             group=group,
         )
 
-        if not self.node.parallel:
-            pol_mixer = Mixing()
-            sig_mixer = Mixing()
-        else:
-            pol_mixer = Mixing(comm=MPI.COMM_WORLD)
-            sig_mixer = Mixing(comm=MPI.COMM_WORLD)
+        pol_mixer = Mixing(comm=self.node.world)
+        sig_mixer = Mixing(comm=self.node.world)
 
         self.gw_object_times = []
         for iter in range(1,itermax+1):
