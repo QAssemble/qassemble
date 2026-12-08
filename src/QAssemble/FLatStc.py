@@ -2,6 +2,7 @@ import copy
 import itertools
 import logging
 import sys
+from typing import Optional
 
 import h5py
 import matplotlib as mat
@@ -17,6 +18,7 @@ from .utility.Common import Common
 from .utility.Dyson import Dyson
 from .utility.Fourier import Fourier
 from .utility.Mixing import Mixing
+from .utility.MPIManager import Node
 from .utility.StagedHDF5 import save_distributed_dataset, storage_subgroup
 
 logger = logging.getLogger("QAssemble")
@@ -25,10 +27,10 @@ logger = logging.getLogger("QAssemble")
 
 class FLatStc(object):
 
-    def __init__(self, crystal: Crystal, nodedict : dict = None, mixing_method: str = "pulay", npulay: int = 5):
+    def __init__(self, crystal: Crystal, node: Optional[Node] = None, mixing_method: str = "pulay", npulay: int = 5):
 
         self.crystal = crystal
-        self.nodedict = nodedict
+        self.node = node if node is not None else Node.serial(crystal.rkgrid)
         self._mixer = Mixing(method=mixing_method, npulay=npulay)
 
     def Inverse(self, mat: np.ndarray):
@@ -47,14 +49,14 @@ class FLatStc(object):
 
     def _kr_global_indices(self, loc2glob_key: str, nloc: int) -> list:
 
-        if self.nodedict is None:
+        if not self.node.parallel:
             return list(range(nloc))
 
         from .utility.MPIManager import MPIFunction
 
         mf = MPIFunction()
-        rank = self.nodedict["commk"].Get_rank()
-        loc2glob = self.nodedict[loc2glob_key]
+        rank = self.node["commk"].Get_rank()
+        loc2glob = self.node[loc2glob_key]
 
         idx = []
         for iloc in range(nloc):
@@ -65,11 +67,11 @@ class FLatStc(object):
 
     def _slice_local_kr(self, mat: np.ndarray, loc2glob_key: str) -> np.ndarray:
 
-        if self.nodedict is None:
+        if not self.node.parallel:
             return mat
 
-        rank = self.nodedict["commk"].Get_rank()
-        nloc = len(self.nodedict[loc2glob_key][rank])
+        rank = self.node["commk"].Get_rank()
+        nloc = len(self.node[loc2glob_key][rank])
         idx = self._kr_global_indices(loc2glob_key, nloc)
 
         return np.asfortranarray(np.take(mat, idx, axis=-1))
@@ -102,9 +104,9 @@ class FLatStc(object):
                         tempmat[iorb, jorb, js, irk] *= phase
 
         # matr = QAFort.fourier.flatstc_k2r(rkgrid, tempmat)
-        if self.nodedict is not None:
+        if self.node.parallel:
             from .utility.Fourier import FourierMPI as Fourier
-            matr = Fourier.FLatStcK2R(tempmat, self.nodedict)
+            matr = Fourier.FLatStcK2R(tempmat, self.node)
         else:
             from .utility.Fourier import Fourier
             matr = Fourier.FLatStcK2R(tempmat, rkgrid)
@@ -125,9 +127,9 @@ class FLatStc(object):
         tempmat = copy.deepcopy(matr)
         # matk = QAFort.fourier.flatstc_r2k(rkgrid, tempmat)
 
-        if self.nodedict is not None:
+        if self.node.parallel:
             from .utility.Fourier import FourierMPI as Fourier
-            matk = Fourier.FLatStcR2K(tempmat, self.nodedict)
+            matk = Fourier.FLatStcR2K(tempmat, self.node)
         else:
             from .utility.Fourier import Fourier
             matk = Fourier.FLatStcR2K(tempmat, rkgrid)
@@ -512,7 +514,7 @@ class FLatStc(object):
                         )
                         if abs(err) > 1.0e-6:
                             logger.error(errmessage)
-                            if self.nodedict is not None:
+                            if self.node.parallel:
                                 MPI.COMM_WORLD.Abort(1)
                             else:
                                 sys.exit(1)
@@ -556,12 +558,12 @@ class FLatStc(object):
 class NIHamiltonian(FLatStc):
 
     def __init__(
-        self, crystal: Crystal = None, nodedict : dict = None, hopping: dict = None, onsite: dict = None, spin : bool = False, 
+        self, crystal: Crystal = None, node: Optional[Node] = None, hopping: dict = None, onsite: dict = None, spin : bool = False,
         ferro : bool = False, aferro : bool = False, valley: bool = False, avalley : bool = False, site : bool = False, 
         asite : bool = False, hdf5file: h5py.File = None, group: str = None,
     ):
 
-        super().__init__(crystal, nodedict=nodedict)
+        super().__init__(crystal, node=node)
 
         logger.info("Non-interacting Hamiltonian Calculation Start")
         hopplist = []
@@ -712,7 +714,7 @@ class NIHamiltonian(FLatStc):
             subgroup=self.subgroup,
             dataset_name="h0k",
             data=self.k,
-            nodedict=self.nodedict,
+            node=self.node,
             distributed_axes=[(3, "k")],
             replicated_comm_keys=["f"],
         )
@@ -807,8 +809,8 @@ class NIHamiltonian(FLatStc):
 
 class SigmaHartree(FLatStc):
 
-    def __init__(self,crystal: Crystal,nodedict : dict = None, occ:np.ndarray=None,vbare: np.ndarray = None,hdf5file: str = "glob.h5",group: str = None,):  # green -> occ
-        super().__init__(crystal, nodedict=nodedict)
+    def __init__(self,crystal: Crystal,node: Optional[Node] = None, occ:np.ndarray=None,vbare: np.ndarray = None,hdf5file: str = "glob.h5",group: str = None,):  # green -> occ
+        super().__init__(crystal, node=node)
         self.r = None
         self.k = None
         self.vbare = vbare
@@ -824,14 +826,14 @@ class SigmaHartree(FLatStc):
 
     def _get_vbare_k0(self) -> np.ndarray:
 
-        if self.nodedict is None:
+        if not self.node.parallel:
             return np.array(self.vbare[..., 0], dtype=np.complex128, copy=True)
 
         from .utility.MPIManager import MPIFunction
 
-        commk = self.nodedict["commk"]
+        commk = self.node["commk"]
         mf = MPIFunction()
-        owner = mf.KRGlobal2Local(0, self.nodedict["kloc2glob"])
+        owner = mf.KRGlobal2Local(0, self.node["kloc2glob"])
 
         if owner is None:
             raise ValueError("Global k-index 0 was not found in kloc2glob.")
@@ -852,9 +854,9 @@ class SigmaHartree(FLatStc):
         # vk = self.vbare.Double2Quad(self.vbare.k)
         norbc = len(self.crystal.find)  # occk.shape[0]
         ns = self.crystal.ns  # occk.shape[2]
-        if self.nodedict is not None:
-            rank = self.nodedict["commk"].Get_rank()
-            nk = len(self.nodedict["kloc2glob"][rank])
+        if self.node.parallel:
+            rank = self.node["commk"].Get_rank()
+            nk = len(self.node["kloc2glob"][rank])
         else:
             nk = len(self.crystal.kpoint)  # occk.shape[3]
         norb = len(self.crystal.bind)  # vbare.shape[0]
@@ -993,7 +995,7 @@ class SigmaHartree(FLatStc):
             subgroup=self.subgroup,
             dataset_name=fn,
             data=self.k,
-            nodedict=self.nodedict,
+            node=self.node,
             distributed_axes=[(3, "k")],
             replicated_comm_keys=["f"],
         )
@@ -1003,8 +1005,8 @@ class SigmaHartree(FLatStc):
 
 class SigmaFock(FLatStc):
 
-    def __init__(self,crystal: Crystal,nodedict : dict = None, occr:np.ndarray=None,vbare: np.ndarray = None,hdf5file: str = "glob.h5",group: str = None,):  # green -> occ
-        super().__init__(crystal, nodedict=nodedict)
+    def __init__(self,crystal: Crystal,node: Optional[Node] = None, occr:np.ndarray=None,vbare: np.ndarray = None,hdf5file: str = "glob.h5",group: str = None,):  # green -> occ
+        super().__init__(crystal, node=node)
         self.r = None
         self.k = None
         self.hdf5file = hdf5file
@@ -1021,11 +1023,11 @@ class SigmaFock(FLatStc):
 
     def _ensure_local_r_axis(self, matin: np.ndarray) -> np.ndarray:
 
-        if self.nodedict is None:
+        if not self.node.parallel:
             return np.array(matin, dtype=np.complex128, copy=True)
 
-        rank = self.nodedict["commk"].Get_rank()
-        nr_local = len(self.nodedict["rloc2glob"][rank])
+        rank = self.node["commk"].Get_rank()
+        nr_local = len(self.node["rloc2glob"][rank])
         nr_global = len(self.crystal.kpoint)
         nr_in = matin.shape[-1]
 
@@ -1114,7 +1116,7 @@ class SigmaFock(FLatStc):
             subgroup=self.subgroup,
             dataset_name=fn,
             data=self.k,
-            nodedict=self.nodedict,
+            node=self.node,
             distributed_axes=[(3, "k")],
             replicated_comm_keys=["f"],
         )
@@ -1124,8 +1126,8 @@ class SigmaFock(FLatStc):
 
 class Hamiltonian(FLatStc):
 
-    def __init__(self, crystal: Crystal, nodedict : dict = None, ham: np.ndarray = None, beta: float = None, sigmah: np.ndarray = None, sigmaf: np.ndarray = None, sigmac: np.ndarray = None, z : np.ndarray = None, hdf5file: str = "glob.h5", group: str = None,):
-        super().__init__(crystal, nodedict)
+    def __init__(self, crystal: Crystal, node: Optional[Node] = None, ham: np.ndarray = None, beta: float = None, sigmah: np.ndarray = None, sigmaf: np.ndarray = None, sigmac: np.ndarray = None, z : np.ndarray = None, hdf5file: str = "glob.h5", group: str = None,):
+        super().__init__(crystal, node)
 
         self.occ = None
         self.occk = None
@@ -1158,27 +1160,27 @@ class Hamiltonian(FLatStc):
         if matk is not None:
             return matk.shape[3]
 
-        if self.nodedict is None:
+        if not self.node.parallel:
             return self._nk_global()
 
-        rank = self.nodedict["commk"].Get_rank()
-        return len(self.nodedict["kloc2glob"][rank])
+        rank = self.node["commk"].Get_rank()
+        return len(self.node["kloc2glob"][rank])
 
     def _allreduce_scalar(self, value: float, op=None) -> float:
 
-        if self.nodedict is None:
+        if not self.node.parallel:
             return value
 
-        return self.nodedict["commk"].allreduce(value, op=op)
+        return self.node["commk"].allreduce(value, op=op)
 
     def _allreduce_array(self, matin: np.ndarray) -> np.ndarray:
 
-        if self.nodedict is None:
+        if not self.node.parallel:
             return np.array(matin, dtype=np.complex128, copy=True)
 
         from mpi4py import MPI
 
-        commk = self.nodedict["commk"]
+        commk = self.node["commk"]
         matloc = np.ascontiguousarray(matin, dtype=np.complex128)
         matout = np.zeros_like(matloc)
         commk.Allreduce(matloc, matout, op=MPI.SUM)
@@ -1186,10 +1188,10 @@ class Hamiltonian(FLatStc):
         return matout
 
     def _gather_hkmu0(self):
-        if self.nodedict is None:
+        if not self.node.parallel:
             return self.hkmu0, self.zmat
 
-        commk = self.nodedict["commk"]
+        commk = self.node["commk"]
         indices = self._kr_global_indices("kloc2glob", self.hkmu0.shape[3])
         gathered = commk.gather((indices, self.hkmu0, self.zmat), root=0)
         if commk.Get_rank() != 0:
@@ -1249,7 +1251,7 @@ class Hamiltonian(FLatStc):
         norb = len(self.crystal.find)
         ns = self.crystal.ns
         nk = self._nk_global()
-        h, z = (self.hkmu0, self.zmat) if self.nodedict is None else self._hkmu0_on_root
+        h, z = (self.hkmu0, self.zmat) if not self.node.parallel else self._hkmu0_on_root
         energy = self.Diagonalize(h - mu * z)
 
         Ne = 0
@@ -1261,10 +1263,10 @@ class Hamiltonian(FLatStc):
 
     def SearchMu(self):
 
-        commk = None if self.nodedict is None else self.nodedict["commk"]
+        commk = self.node.commk
         self._hkmu0_on_root = self._gather_hkmu0()
         result = None
-        if commk is None or commk.Get_rank() == 0:
+        if not self.node.parallel or commk.Get_rank() == 0:
             try:
                 energy = self.Diagonalize(self._hkmu0_on_root[0])
                 mumin = energy[0, 0].min() - 1000
@@ -1276,7 +1278,7 @@ class Hamiltonian(FLatStc):
             except Exception as exc:
                 result = (None, exc)
 
-        self.mu, error = result if commk is None else commk.bcast(result, root=0)
+        self.mu, error = result if not self.node.parallel else commk.bcast(result, root=0)
         del self._hkmu0_on_root
         if error is not None:
             raise error
@@ -1354,7 +1356,7 @@ class Hamiltonian(FLatStc):
             subgroup=self.subgroup,
             dataset_name=fn,
             data=self.k,
-            nodedict=self.nodedict,
+            node=self.node,
             distributed_axes=[(3, "k")],
             replicated_comm_keys=["f"],
             scalar_datasets=scalar_datasets,
@@ -1417,12 +1419,12 @@ class HamiltonianAB(FLatStc):
     
 class ZFactor(FLatStc):
 
-    def __init__(self, crystal : Crystal, sigmagwc = None, nodedict : dict = None, hdf5file : str = 'glob.h5',group : str = None):
+    def __init__(self, crystal : Crystal, sigmagwc = None, node: Optional[Node] = None, hdf5file : str = 'glob.h5',group : str = None):
 
-        if nodedict is None and sigmagwc is not None:
-            nodedict = getattr(sigmagwc, "nodedict", None)
+        if sigmagwc is not None:
+            node = node if node is not None else sigmagwc.node
 
-        super().__init__(crystal, nodedict=nodedict)
+        super().__init__(crystal, node=node)
 
         self.sigmagwc = sigmagwc
         self.beta = sigmagwc.dlr.beta
@@ -1513,7 +1515,7 @@ class ZFactor(FLatStc):
             subgroup=self.subgroup,
             dataset_name=fn,
             data=data,
-            nodedict=self.nodedict,
+            node=self.node,
             distributed_axes=[(3, "k")],
             replicated_comm_keys=["f"],
         )
@@ -1523,12 +1525,12 @@ class ZFactor(FLatStc):
 
 class SigmaStc(FLatStc):
 
-    def __init__(self, crystal : Crystal, sigmagwc = None, nodedict : dict = None, hdf5file : str = 'glob.h5',group : str = None):
+    def __init__(self, crystal : Crystal, sigmagwc = None, node: Optional[Node] = None, hdf5file : str = 'glob.h5',group : str = None):
 
-        if nodedict is None and sigmagwc is not None:
-            nodedict = getattr(sigmagwc, "nodedict", None)
+        if sigmagwc is not None:
+            node = node if node is not None else sigmagwc.node
 
-        super().__init__(crystal, nodedict=nodedict)
+        super().__init__(crystal, node=node)
 
         self.sigmagwc = sigmagwc
         self.beta = sigmagwc.dlr.beta
@@ -1585,7 +1587,7 @@ class SigmaStc(FLatStc):
             subgroup=self.subgroup,
             dataset_name=fn,
             data=data,
-            nodedict=self.nodedict,
+            node=self.node,
             distributed_axes=[(3, "k")],
             replicated_comm_keys=["f"],
         )

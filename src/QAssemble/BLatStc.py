@@ -3,6 +3,7 @@ import gc
 import itertools
 import logging
 import sys
+from typing import Optional
 
 import h5py
 import numpy as np
@@ -12,6 +13,7 @@ from .BLocStc import VLoc
 from .Crystal import Crystal
 from .utility.Fourier import Fourier
 from .utility.Dyson import Dyson
+from .utility.MPIManager import Node
 from .utility.StagedHDF5 import save_distributed_dataset, storage_subgroup
 
 logger = logging.getLogger("QAssemble")
@@ -19,9 +21,9 @@ logger = logging.getLogger("QAssemble")
 
 class BLatStc(object):
 
-    def __init__(self, crystal: Crystal, nodedict : dict = None):
+    def __init__(self, crystal: Crystal, node: Optional[Node] = None):
         self.crystal = crystal
-        self.nodedict = nodedict
+        self.node = node if node is not None else Node.serial(crystal.rkgrid)
         self._phase_cache = None
 
     def _get_phase(self) -> np.ndarray:
@@ -44,14 +46,14 @@ class BLatStc(object):
         return phase
 
     def _kr_global_indices(self, loc2glob_key: str, nloc: int) -> list:
-        if self.nodedict is None:
+        if not self.node.parallel:
             return list(range(nloc))
 
         from .utility.MPIManager import MPIFunction
 
         mf = MPIFunction()
-        rank = self.nodedict["commk"].Get_rank()
-        loc2glob = self.nodedict[loc2glob_key]
+        rank = self.node["commk"].Get_rank()
+        loc2glob = self.node[loc2glob_key]
 
         idx = []
         for iloc in range(nloc):
@@ -77,58 +79,52 @@ class BLatStc(object):
 
         return matout
 
-    def K2R(self, matk: np.ndarray) -> np.ndarray:
-
+    def _transform_global_serial(self, mat: np.ndarray, *, to_k: bool) -> np.ndarray:
         rkgrid = self.crystal.rkgrid
-        norb = matk.shape[0]
+        norb = mat.shape[0]
         ns = self.crystal.ns
+        phases = self._get_phase()
+        nrk = len(self.crystal.kpoint)
+
+        if to_k:
+            phase_conj = np.conjugate(phases)[:, :, np.newaxis, np.newaxis, :]
+            tempk = Fourier.BLatStcR2K(mat, rkgrid)
+            tempmat = np.empty((norb, norb, ns, ns, nrk), dtype=np.complex128)
+            np.multiply(tempk, phase_conj, out=tempmat)
+            return tempmat
+
+        tempmat = np.empty((norb, norb, ns, ns, nrk), dtype=np.complex128)
+        phase_view = phases[:, :, np.newaxis, np.newaxis, :]
+        np.multiply(mat, phase_view, out=tempmat)
+        return Fourier.BLatStcK2R(tempmat, rkgrid)
+
+    def K2R(self, matk: np.ndarray) -> np.ndarray:
+        if not self.node.parallel:
+            return self._transform_global_serial(matk, to_k=False)
+
+        from .utility.Fourier import FourierMPI
 
         phases = self._get_phase()
-
-        if self.nodedict is not None:
-            from .utility.Fourier import FourierMPI as Fourier
-            kglob = self._kr_global_indices("kloc2glob", matk.shape[4])
-            phases_local = phases[:, :, kglob]
-            phase_view = phases_local[:, :, np.newaxis, np.newaxis, :]
-            tempmat = np.empty_like(matk)
-            np.multiply(matk, phase_view, out=tempmat)
-            matr = Fourier.BLatStcK2R(tempmat, self.nodedict)
-        else:
-            from .utility.Fourier import Fourier
-            nrk = len(self.crystal.kpoint)
-            tempmat = np.empty((norb, norb, ns, ns, nrk), dtype=np.complex128)
-            phase_view = phases[:, :, np.newaxis, np.newaxis, :]
-            np.multiply(matk, phase_view, out=tempmat)
-            matr = Fourier.BLatStcK2R(tempmat, rkgrid)
-
-        return matr
+        kglob = self._kr_global_indices("kloc2glob", matk.shape[4])
+        phases_local = phases[:, :, kglob]
+        phase_view = phases_local[:, :, np.newaxis, np.newaxis, :]
+        tempmat = np.empty_like(matk)
+        np.multiply(matk, phase_view, out=tempmat)
+        return FourierMPI.BLatStcK2R(tempmat, self.node)
 
     def R2K(self, matr: np.ndarray) -> np.ndarray:
+        if not self.node.parallel:
+            return self._transform_global_serial(matr, to_k=True)
 
-        rkgrid = self.crystal.rkgrid
-        norb = matr.shape[0]
-        ns = self.crystal.ns
+        from .utility.Fourier import FourierMPI
 
         phases = self._get_phase()
-
-        if self.nodedict is not None:
-            from .utility.Fourier import FourierMPI as Fourier
-            tempk = Fourier.BLatStcR2K(matr, self.nodedict)
-            kglob = self._kr_global_indices("kloc2glob", tempk.shape[4])
-            phase_conj = np.conjugate(phases[:, :, kglob])[:, :, np.newaxis, np.newaxis, :]
-            tempmat = np.empty_like(tempk)
-            np.multiply(tempk, phase_conj, out=tempmat)
-        else:
-            from .utility.Fourier import Fourier
-            nrk = len(self.crystal.kpoint)
-            phase_conj = np.conjugate(phases)[:, :, np.newaxis, np.newaxis, :]
-            tempk = Fourier.BLatStcR2K(matr, rkgrid)
-            tempmat = np.empty((norb, norb, ns, ns, nrk), dtype=np.complex128)
-            np.multiply(tempk, phase_conj, out=tempmat)
-
-        matk = tempmat
-
-        return matk
+        tempk = FourierMPI.BLatStcR2K(matr, self.node)
+        kglob = self._kr_global_indices("kloc2glob", tempk.shape[4])
+        phase_conj = np.conjugate(phases[:, :, kglob])[:, :, np.newaxis, np.newaxis, :]
+        tempmat = np.empty_like(tempk)
+        np.multiply(tempk, phase_conj, out=tempmat)
+        return tempmat
 
     def Mixing(
         self, iter: int, mix: float, Bb: np.ndarray, Bold: np.ndarray
@@ -322,7 +318,7 @@ class BLatStc(object):
                             )
                             if abs(err) > 1.0e-6:
                                 logger.error(errmessage)
-                                if self.nodedict is not None:
+                                if self.node.parallel:
                                     MPI.COMM_WORLD.Abort(1)
                                 else:
                                     sys.exit(1)
@@ -371,8 +367,8 @@ class BLatStc(object):
 
 class VBare(BLatStc):
 
-    def __init__(self, crystal: Crystal, nodedict : dict = None, vloc: VLoc = None, orboption: dict = None, intamp: dict = None, ohno: bool = False, jth: bool = False, ohnoyuka: bool = False, hdf5file: str = None, group: str = None,):
-        super().__init__(crystal, nodedict)
+    def __init__(self, crystal: Crystal, node: Optional[Node] = None, vloc: VLoc = None, orboption: dict = None, intamp: dict = None, ohno: bool = False, jth: bool = False, ohnoyuka: bool = False, hdf5file: str = None, group: str = None,):
+        super().__init__(crystal, node)
         self.k = None
         self.r = None
         self.intamp = None
@@ -460,10 +456,7 @@ class VBare(BLatStc):
         vnlr = tempmat.reshape((norb, norb, ns, ns, nk), order="F")
 
         # serial R2K (phase factor 포함)
-        saved_nodedict = self.nodedict
-        self.nodedict = None
-        vnlk = self.R2K(vnlr)
-        self.nodedict = saved_nodedict
+        vnlk = self._transform_global_serial(vnlr, to_k=True)
 
         self.HermitianCheck(vnlk)
 
@@ -484,21 +477,18 @@ class VBare(BLatStc):
         vbare_r[..., 0] += vloc
 
         # serial R2K (phase factor 포함)
-        saved_nodedict = self.nodedict
-        self.nodedict = None
-        vbare_k = self.R2K(vbare_r)
-        self.nodedict = saved_nodedict
+        vbare_k = self._transform_global_serial(vbare_r, to_k=True)
 
-        # nodedict가 있으면 local k/r로 분산
-        if self.nodedict is not None:
-            commk = self.nodedict['commk']
+        # 병렬이면 local k/r로 분산
+        if self.node.parallel:
+            commk = self.node['commk']
             rank = commk.Get_rank()
 
-            kloc2glob = self.nodedict['kloc2glob']
+            kloc2glob = self.node['kloc2glob']
             local_kidx = [kloc2glob[rank][i] for i in range(len(kloc2glob[rank]))]
             self.k = vbare_k[..., local_kidx]
 
-            rloc2glob = self.nodedict['rloc2glob']
+            rloc2glob = self.node['rloc2glob']
             local_ridx = [rloc2glob[rank][i] for i in range(len(rloc2glob[rank]))]
             self.r = vbare_r[..., local_ridx]
         else:
@@ -514,7 +504,7 @@ class VBare(BLatStc):
             subgroup=self.subgroup,
             dataset_name="vk",
             data=self.k,
-            nodedict=self.nodedict,
+            node=self.node,
             distributed_axes=[(4, "k")],
             replicated_comm_keys=["b"],
         )
@@ -660,10 +650,7 @@ class VBare(BLatStc):
         self.nonlocr = copy.deepcopy(vr)
 
         # serial R2K (phase factor 포함)
-        saved_nodedict = self.nodedict
-        self.nodedict = None
-        self.nonlock = self.R2K(vr)
-        self.nodedict = saved_nodedict
+        self.nonlock = self._transform_global_serial(vr, to_k=True)
 
         return None
 
@@ -729,10 +716,7 @@ class VBare(BLatStc):
         self.nonlocr = copy.deepcopy(vr)
 
         # serial R2K (phase factor 포함)
-        saved_nodedict = self.nodedict
-        self.nodedict = None
-        self.nonlock = self.R2K(vr)
-        self.nodedict = saved_nodedict
+        self.nonlock = self._transform_global_serial(vr, to_k=True)
 
         del (
             vr,
@@ -829,10 +813,7 @@ class VBare(BLatStc):
         self.nonlocr = np.copy(vr)
 
         # serial R2K (phase factor 포함)
-        saved_nodedict = self.nodedict
-        self.nodedict = None
-        self.nonlock = self.R2K(vr)
-        self.nodedict = saved_nodedict
+        self.nonlock = self._transform_global_serial(vr, to_k=True)
 
         del (
             vr,

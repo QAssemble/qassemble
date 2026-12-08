@@ -159,6 +159,7 @@ class Run:
                 cry=control["crystal"],
                 ft=control["ft"],
                 c=control["run"]["cw"],
+                node=Node.serial(control["crystal"]["KGrid"]),
             )
             self.func = func
         else:
@@ -537,7 +538,7 @@ class Run:
     def BuildNodeDict(self):
 
         control = self.control
-        cry = control["crystal"]
+        kgrid = control["crystal"]["KGrid"]
 
         nprock = control["run"]["nprock"]
         nprocf = control["run"]["nprocfermion"]
@@ -549,9 +550,8 @@ class Run:
                     "MPI decomposition was requested, but no MPI environment was detected. "
                     "The calculation proceeds using the serial version."
                 )
-            return None
+            return Node.serial(kgrid)
 
-        comm = self.comm
         world_size = self.size
 
         if (nprock * nprocf) == 1 and world_size > 1:
@@ -571,11 +571,13 @@ class Run:
             logger.error(errmsg)
             raise ValueError(errmsg)
 
+        if world_size == 1:
+            return Node.serial(kgrid)
+
         logger.info(
             f"Parallel calculation start with {nprock} k-point processors and {nprocf} fermion processors"
         )
 
-        kgrid = cry["KGrid"]
         dlr = DLR(control["ft"])
         nfermion = len(dlr.omega)
         nboson = len(dlr.nu)
@@ -584,7 +586,7 @@ class Run:
             grid=kgrid,
             nfermion=nfermion,
             nboson=nboson,
-            comm=comm,
+            comm=self.comm,
             nprock=nprock,
             nprocf=nprocf,
         )
@@ -595,9 +597,9 @@ class Run:
         cry = control["crystal"]
         ft = control["ft"]
 
-        nodedict = self.BuildNodeDict()
+        node = self.BuildNodeDict()
 
-        func = CorrelationFunction(cry=cry, ft=ft, nodedict=nodedict)
+        func = CorrelationFunction(cry=cry, ft=ft, node=node)
 
         itermax = control["run"]["nscf"]
         mix = control["run"]["mix"]

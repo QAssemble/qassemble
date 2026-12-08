@@ -85,7 +85,7 @@ def _stage_dir(hdf5file: str, group: str, subgroup: str, dataset_name: str) -> s
 
 def _build_shard_metadata(
     data: np.ndarray,
-    nodedict: Node,
+    node: Node,
     distributed_axes: Optional[List[Tuple[int, str]]],
     replicated_comm_keys: Optional[List[str]],
     world_rank: int,
@@ -99,7 +99,7 @@ def _build_shard_metadata(
             raise ValueError(f"Unsupported distributed axis key '{loc_key}'.")
 
         comm_key = "k" if loc_key == "r" else loc_key
-        indices, global_size, comm = nodedict.shard(loc_key)
+        indices, global_size, comm = node.shard(loc_key)
         comm_rank = comm.Get_rank()
         local_size = len(indices)
         axis_size = int(data.shape[axis])
@@ -132,7 +132,7 @@ def _build_shard_metadata(
         axes.append(axis_meta)
 
     replica_ranks = {
-        comm_key: int(nodedict.shard(comm_key)[2].Get_rank()) for comm_key in sorted(replicated)
+        comm_key: int(node.shard(comm_key)[2].Get_rank()) for comm_key in sorted(replicated)
     }
     if not axes and not replica_ranks:
         owner = world_rank == 0
@@ -226,18 +226,18 @@ def save_distributed_dataset(
     subgroup: str,
     dataset_name: str,
     data: np.ndarray,
-    nodedict: Optional[Node] = None,
+    node: Optional[Node] = None,
     distributed_axes: Optional[List[Tuple[int, str]]] = None,
     replicated_comm_keys: Optional[List[str]] = None,
     scalar_datasets: Optional[dict] = None,
 ) -> None:
     array = np.asarray(data, dtype=np.complex128)
 
-    if nodedict is None:
+    if node is None or not node.parallel:
         _write_dataset(hdf5file, group, subgroup, dataset_name, array, scalar_datasets)
         return
 
-    world = nodedict.world
+    world = node.world
     world_rank = world.Get_rank()
 
     stage_dir = _stage_dir(hdf5file, group, subgroup, dataset_name)
@@ -246,7 +246,7 @@ def save_distributed_dataset(
 
     metadata, replicated = _build_shard_metadata(
         array,
-        nodedict,
+        node,
         distributed_axes,
         replicated_comm_keys,
         world_rank,

@@ -3,7 +3,10 @@ import sys, os
 import itertools
 import copy, gc, time, datetime
 import logging
+from typing import Optional
+
 import h5py
+
 from .Crystal import Crystal
 from .BLatStc import VBare
 from .utility.Common import Common
@@ -11,16 +14,17 @@ from .utility.DLR import DLR
 from .utility.Fourier import Fourier
 from .utility.Dyson import Dyson
 from .utility.Mixing import Mixing
+from .utility.MPIManager import Node
 from .utility.StagedHDF5 import save_distributed_dataset, storage_subgroup
 
 logger = logging.getLogger("QAssemble")
 
 
 class BLatDyn(object):
-    def __init__(self, crystal: Crystal, dlr: DLR, nodedict : dict = None, mixing_method: str = "pulay", npulay: int = 5):
+    def __init__(self, crystal: Crystal, dlr: DLR, node: Optional[Node] = None, mixing_method: str = "pulay", npulay: int = 5):
         self.crystal = crystal
         self.dlr = dlr
-        self.nodedict = nodedict
+        self.node = node if node is not None else Node.serial(crystal.rkgrid)
         self.mixer = Mixing(method=mixing_method, npulay=npulay)
         # self.flatdyn = flatdyn
         self._boson_phase_cache_k2r = self._get_boson_phaseK2R()
@@ -28,14 +32,14 @@ class BLatDyn(object):
 
     def _kr_global_indices(self, loc2glob_key: str, nloc: int) -> list:
 
-        if self.nodedict is None:
+        if not self.node.parallel:
             return list(range(nloc))
 
         from .utility.MPIManager import MPIFunction
 
         mf = MPIFunction()
-        rank = self.nodedict["commk"].Get_rank()
-        loc2glob = self.nodedict[loc2glob_key]
+        rank = self.node["commk"].Get_rank()
+        loc2glob = self.node[loc2glob_key]
 
         idx = []
         for iloc in range(nloc):
@@ -48,7 +52,7 @@ class BLatDyn(object):
 
         nk_global = len(self.crystal.kpoint)
 
-        if self.nodedict is None:
+        if not self.node.parallel:
             if nk is None:
                 nk = nk_global
             if nk != nk_global:
@@ -57,8 +61,8 @@ class BLatDyn(object):
                 )
             return np.array(self.crystal.kpoint[:nk], dtype=float, copy=True)
 
-        rank = self.nodedict["commk"].Get_rank()
-        nk_local = len(self.nodedict["kloc2glob"][rank])
+        rank = self.node["commk"].Get_rank()
+        nk_local = len(self.node["kloc2glob"][rank])
 
         if nk is None:
             nk = nk_local
@@ -112,15 +116,15 @@ class BLatDyn(object):
 
         mat = np.asfortranarray(matin, dtype=np.complex128)
 
-        if self.nodedict is None:
+        if not self.node.parallel:
             return mat
 
-        if "commboson" not in self.nodedict or "bloc" not in self.nodedict:
+        if "commboson" not in self.node or "bloc" not in self.node:
             return mat
 
-        commb = self.nodedict["commboson"]
+        commb = self.node["commboson"]
         rank = commb.Get_rank()
-        bloc = self.nodedict["bloc"]
+        bloc = self.node["bloc"]
         nloc = len(bloc[rank])
 
         if mat.shape[-1] == ndim:
@@ -153,11 +157,11 @@ class BLatDyn(object):
 
         mat = np.asfortranarray(matin, dtype=np.complex128)
 
-        if self.nodedict is None:
+        if not self.node.parallel:
             return mat
 
-        rank = self.nodedict["commk"].Get_rank()
-        nloc = len(self.nodedict[loc2glob_key][rank])
+        rank = self.node["commk"].Get_rank()
+        nloc = len(self.node[loc2glob_key][rank])
         nglob = len(self.crystal.kpoint)
 
         if mat.shape[axis] == nloc:
@@ -175,12 +179,12 @@ class BLatDyn(object):
 
         mat = np.asfortranarray(matin, dtype=np.complex128)
 
-        if self.nodedict is None:
+        if not self.node.parallel:
             return mat
 
-        commb = self.nodedict["commboson"]
+        commb = self.node["commboson"]
         rankb = commb.Get_rank()
-        loc_dict = self.nodedict[loc_dict_key]
+        loc_dict = self.node[loc_dict_key]
         nloc = len(loc_dict[rankb])
 
         if mat.shape[-1] == ndim:
@@ -213,10 +217,10 @@ class BLatDyn(object):
 
         mat = np.asfortranarray(matin, dtype=np.complex128)
 
-        if self.nodedict is None:
+        if not self.node.parallel:
             return mat
 
-        commk = self.nodedict["commk"]
+        commk = self.node["commk"]
         rankk = commk.Get_rank()
         idx_local = self._kr_global_indices("rloc2glob", mat.shape[-2])
 
@@ -237,10 +241,10 @@ class BLatDyn(object):
 
     def _scatter_global_r_from_k_root(self, matin: np.ndarray) -> np.ndarray:
 
-        if self.nodedict is None:
+        if not self.node.parallel:
             return np.asfortranarray(matin, dtype=np.complex128)
 
-        commk = self.nodedict["commk"]
+        commk = self.node["commk"]
         rankk = commk.Get_rank()
         payload = None
 
@@ -248,8 +252,8 @@ class BLatDyn(object):
             payload = []
             for irank in range(commk.Get_size()):
                 idx = [
-                    self.nodedict["rloc2glob"][irank][iloc]
-                    for iloc in range(len(self.nodedict["rloc2glob"][irank]))
+                    self.node["rloc2glob"][irank][iloc]
+                    for iloc in range(len(self.node["rloc2glob"][irank]))
                 ]
                 payload.append(np.asfortranarray(np.take(matin, idx, axis=-2)))
 
@@ -261,10 +265,10 @@ class BLatDyn(object):
 
         mat = np.asfortranarray(matin, dtype=np.complex128)
 
-        if self.nodedict is None:
+        if not self.node.parallel:
             return mat
 
-        commk = self.nodedict["commk"]
+        commk = self.node["commk"]
         rankk = commk.Get_rank()
         idx_local = self._kr_global_indices("kloc2glob", mat.shape[-2])
 
@@ -285,10 +289,10 @@ class BLatDyn(object):
 
     def _scatter_global_k_from_k_root(self, matin: np.ndarray) -> np.ndarray:
 
-        if self.nodedict is None:
+        if not self.node.parallel:
             return np.asfortranarray(matin, dtype=np.complex128)
 
-        commk = self.nodedict["commk"]
+        commk = self.node["commk"]
         rankk = commk.Get_rank()
         payload = None
 
@@ -296,8 +300,8 @@ class BLatDyn(object):
             payload = []
             for irank in range(commk.Get_size()):
                 idx = [
-                    self.nodedict["kloc2glob"][irank][iloc]
-                    for iloc in range(len(self.nodedict["kloc2glob"][irank]))
+                    self.node["kloc2glob"][irank][iloc]
+                    for iloc in range(len(self.node["kloc2glob"][irank]))
                 ]
                 payload.append(np.asfortranarray(np.take(matin, idx, axis=-2)))
 
@@ -307,19 +311,19 @@ class BLatDyn(object):
 
     def _nk_local(self) -> int:
 
-        if self.nodedict is None:
+        if not self.node.parallel:
             return len(self.crystal.kpoint)
 
-        rank = self.nodedict["commk"].Get_rank()
-        return len(self.nodedict["kloc2glob"][rank])
+        rank = self.node["commk"].Get_rank()
+        return len(self.node["kloc2glob"][rank])
 
     def _nr_local(self) -> int:
 
-        if self.nodedict is None:
+        if not self.node.parallel:
             return len(self.crystal.kpoint)
 
-        rank = self.nodedict["commk"].Get_rank()
-        return len(self.nodedict["rloc2glob"][rank])
+        rank = self.node["commk"].Get_rank()
+        return len(self.node["rloc2glob"][rank])
 
     def _f2t_serial(self, bf: np.ndarray) -> np.ndarray:
 
@@ -435,9 +439,9 @@ class BLatDyn(object):
         tempmat = np.empty_like(matk)
         np.multiply(matk, phase_view, out=tempmat)
 
-        if self.nodedict is not None:
+        if self.node.parallel:
             from .utility.Fourier import FourierMPI as Fourier
-            matr = Fourier.BLatDynK2R(tempmat, self.nodedict)
+            matr = Fourier.BLatDynK2R(tempmat, self.node)
         else:
             from .utility.Fourier import Fourier
             matr = Fourier.BLatDynK2R(tempmat, rkgrid)
@@ -448,9 +452,9 @@ class BLatDyn(object):
 
         rkgrid = self.crystal.rkgrid
 
-        if self.nodedict is not None:
+        if self.node.parallel:
             from .utility.Fourier import FourierMPI as Fourier
-            tempmat = Fourier.BLatDynR2K(matr, self.nodedict)
+            tempmat = Fourier.BLatDynR2K(matr, self.node)
         else:
             from .utility.Fourier import Fourier
             tempmat = Fourier.BLatDynR2K(matr, rkgrid)
@@ -747,8 +751,8 @@ class BLatDyn(object):
 
 
 class PolLat(BLatDyn):
-    def __init__(self,crystal: Crystal,dlr: DLR,nodedict : dict = None,green: np.ndarray = None,hdf5file: str = "glob.h5",group: str = None,):
-        super().__init__(crystal, dlr, nodedict)
+    def __init__(self,crystal: Crystal,dlr: DLR,node: Optional[Node] = None,green: np.ndarray = None,hdf5file: str = "glob.h5",group: str = None,):
+        super().__init__(crystal, dlr, node)
         norb = len(self.crystal.bind)
         ns = self.crystal.ns
         nrk = self._nr_local()
@@ -826,13 +830,13 @@ class PolLat(BLatDyn):
         
     def Cal(self):
         
-        if self.nodedict is None:
+        if not self.node.parallel:
             grt = self.TauF2TauB(self.green)
             gmrt = self.RT2mRmT(grt)
             self.rt = self._build_polrt(grt, gmrt)
             return None
 
-        commb = self.nodedict["commboson"]
+        commb = self.node["commboson"]
         rankb = commb.Get_rank()
 
         green_full_tau = self._gather_ft_on_boson_root(
@@ -844,7 +848,7 @@ class PolLat(BLatDyn):
         if rankb == 0:
             green_global = self._gather_global_r_on_k_root(green_full_tau)
 
-            if self.nodedict["commk"].Get_rank() == 0:
+            if self.node["commk"].Get_rank() == 0:
                 grt_global = self.TauF2TauB(green_global)
                 gmrt_global = self.RT2mRmT(grt_global)
                 polrt_global = self._build_polrt(grt_global, gmrt_global)
@@ -865,7 +869,7 @@ class PolLat(BLatDyn):
             subgroup=self.subgroup,
             dataset_name=fn,
             data=self.kf,
-            nodedict=self.nodedict,
+            node=self.node,
             distributed_axes=[(4, "k"), (5, "b")],
         )
 
@@ -873,13 +877,13 @@ class PolLat(BLatDyn):
 
 
 class WLat(BLatDyn):
-    def __init__(self,crystal: Crystal,dlr: DLR,nodedict : dict = None,pol: np.ndarray = None,vbare: np.ndarray = None,c: float = 1.0,hdf5file: str = "glob.h5", group: str = None,):
-        super().__init__(crystal, dlr, nodedict)
+    def __init__(self,crystal: Crystal,dlr: DLR,node: Optional[Node] = None,pol: np.ndarray = None,vbare: np.ndarray = None,c: float = 1.0,hdf5file: str = "glob.h5", group: str = None,):
+        super().__init__(crystal, dlr, node)
         norb = len(self.crystal.bind)
         ns = self.crystal.ns
         nr_local = self._nr_local()
         nk_local = self._nk_local()
-        nk_expected = nk_local if self.nodedict is not None else len(self.crystal.kpoint)
+        nk_expected = nk_local if self.node.parallel else len(self.crystal.kpoint)
         nfreq = len(self.dlr.nu)
         ntau = len(self.dlr.tauB)
 
@@ -984,7 +988,7 @@ class WLat(BLatDyn):
         logger.info("Dyson equation solving start")
         start = time.time()
 
-        if self.nodedict is None:
+        if not self.node.parallel:
             tempmat = self.Dyson(vcomp, polcomp)
             wkf = self.Full2Double(tempmat)
             wckf = wkf - vdyn
@@ -996,7 +1000,7 @@ class WLat(BLatDyn):
             wkf_global = None
             wckf_global = None
 
-            if self.nodedict["commk"].Get_rank() == 0:
+            if self.node["commk"].Get_rank() == 0:
                 tempmat = self.Dyson(vcomp_global, polcomp_global)
                 wkf_global = self.Full2Double(tempmat)
                 wckf_global = wkf_global - vdyn_global
@@ -1020,7 +1024,7 @@ class WLat(BLatDyn):
             subgroup=self.subgroup,
             dataset_name=fn,
             data=self.kf,
-            nodedict=self.nodedict,
+            node=self.node,
             distributed_axes=[(4, "k"), (5, "b")],
         )
 

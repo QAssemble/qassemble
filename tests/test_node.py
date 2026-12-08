@@ -40,10 +40,7 @@ def test_serial_node_global_indices_are_x_fastest():
     "use_serial_node",
     [
         pytest.param(False, id="no-node"),
-        pytest.param(
-            True, id="serial-node",
-            marks=pytest.mark.xfail(strict=True, reason="stage 3", raises=AttributeError),
-        ),
+        pytest.param(True, id="serial-node"),
     ],
 )
 def test_staged_hdf5_round_trip(tmp_path, use_serial_node):
@@ -56,5 +53,5 @@ def test_staged_hdf5_round_trip(tmp_path, use_serial_node):
         "dataset_name": "field",
     }
 
-    save_distributed_dataset(**location, data=data, nodedict=node)
+    save_distributed_dataset(**location, data=data, node=node)
     np.testing.assert_array_equal(load_saved_dataset(**location), data)

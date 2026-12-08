@@ -7,8 +7,7 @@ class Node:
     def __init__(self, grid, nfermion=None, nboson=None, comm=None, nprock=1, nprocf=1):
         self.grid = tuple(grid)
         self.nk = prod(self.grid)
-        # Stage 2 preserves the legacy MPI path for a one-rank launch.
-        self.parallel = comm is not None
+        self.parallel = comm is not None and comm.Get_size() > 1
         self.world = self.commk = self.commf = self.commb = self.fft = None
         self.fglob = self.bglob = self.flocal = self.blocal = None
         self._nfermion, self._nboson = nfermion, nboson

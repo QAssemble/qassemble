@@ -3,10 +3,14 @@ import matplotlib.pyplot as plt
 import sys, os, time
 import gc
 import logging
+from typing import Optional
+
 from mpi4py import MPI
+
 from .Crystal import Crystal
 # from .FTGrid import FTGrid
 from .utility.DLR import DLR
+from .utility.MPIManager import Node
 from .utility.StagedHDF5 import load_saved_dataset, storage_subgroup
 from .FLatDyn import *
 from .FLatStc import *
@@ -21,7 +25,7 @@ logger = logging.getLogger("QAssemble")
 
 class CorrelationFunction(object):
 
-    def __init__(self, cry : dict = None, ft : dict = None, c = 1.0, nodedict : dict = None):
+    def __init__(self, cry : dict = None, ft : dict = None, c = 1.0, node: Optional[Node] = None):
 
         self.c = c
         self.niham = None
@@ -40,7 +44,7 @@ class CorrelationFunction(object):
 
         self.crystal = Crystal(cry=cry)
         self.dlr = DLR(ft)
-        self.nodedict = nodedict
+        self.node = node if node is not None else Node.serial(self.crystal.rkgrid)
 
         # if os.path.exists('work'):
         #     pass
@@ -52,7 +56,7 @@ class CorrelationFunction(object):
         check = 0
         tempmat = abs(mat1-mat2)
         check = tempmat.max()
-        if self.nodedict is not None:
+        if self.node.parallel:
             check = MPI.COMM_WORLD.allreduce(check, op=MPI.MAX)
         return check
 
@@ -69,7 +73,7 @@ class CorrelationFunction(object):
         # niham = NIHamiltonian(crystal=self.cry,hoppinglist=hoppinglist,onsitelist=onsitelist,hdf5file=tb)
         niham = NIHamiltonian(
             crystal=self.crystal,
-            nodedict=self.nodedict,
+            node=self.node,
             hopping=hopping,
             onsite=onsite,
             spin=spin,
@@ -96,7 +100,7 @@ class CorrelationFunction(object):
             
             niham = NIHamiltonian(
                 self.crystal,
-                nodedict=self.nodedict,
+                node=self.node,
                 hopping=hopping,
                 onsite=onsite,
                 hdf5file=hdf5file,
@@ -104,7 +108,7 @@ class CorrelationFunction(object):
             )
             vbare = VBare(
                 crystal=self.crystal,
-                nodedict=self.nodedict,
+                node=self.node,
                 orboption=loccoulomb,
                 intamp=nonloccoulomb,
                 ohno=ohno,
@@ -119,7 +123,7 @@ class CorrelationFunction(object):
             group = group + '_restart'
             niham = NIHamiltonian(
                 self.crystal,
-                nodedict=self.nodedict,
+                node=self.node,
                 hopping=hopping,
                 onsite=onsite,
                 hdf5file=hdf5file,
@@ -127,7 +131,7 @@ class CorrelationFunction(object):
             )
             vbare = VBare(
                 crystal=self.crystal,
-                nodedict=self.nodedict,
+                node=self.node,
                 orboption=loccoulomb,
                 intamp=nonloccoulomb,
                 ohno=ohno,
@@ -158,7 +162,7 @@ class CorrelationFunction(object):
                 if mode == "FromScratch":
                     niham_temp = NIHamiltonian(
                         self.crystal,
-                        nodedict=self.nodedict,
+                        node=self.node,
                         hopping=hopping,
                         onsite=onsite,
                         spin=spin,
@@ -172,7 +176,7 @@ class CorrelationFunction(object):
                     )
                     hold = Hamiltonian(
                         crystal=self.crystal,
-                        nodedict=self.nodedict,
+                        node=self.node,
                         ham=niham_temp.k,
                         beta=self.dlr.beta,
                         hdf5file=hdf5file,
@@ -181,7 +185,7 @@ class CorrelationFunction(object):
                 elif mode == "Restart":
                     niham_temp = NIHamiltonian(
                         self.crystal,
-                        nodedict=self.nodedict,
+                        node=self.node,
                         hopping=hopping,
                         onsite=onsite,
                         spin=spin,
@@ -195,7 +199,7 @@ class CorrelationFunction(object):
                     )
                     read_hk = dict(hdf5file=hdf5file, group="hf",
                                    subgroup=storage_subgroup(Hamiltonian.__name__), dataset_name="hk")
-                    if self.nodedict is None:
+                    if not self.node.parallel:
                         hk = load_saved_dataset(**read_hk)
                     else:
                         world = MPI.COMM_WORLD
@@ -208,8 +212,8 @@ class CorrelationFunction(object):
                         hk, error = world.bcast((hk, error), root=0)
                         if error is not None:
                             raise error
-                        rank = self.nodedict["commk"].Get_rank()
-                        loc_to_glob = self.nodedict["kloc2glob"][rank]
+                        rank = self.node["commk"].Get_rank()
+                        loc_to_glob = self.node["kloc2glob"][rank]
                         nk_local = len(loc_to_glob)
                         nk_global = len(self.crystal.kpoint)
                         if hk.shape[3] == nk_global:
@@ -223,7 +227,7 @@ class CorrelationFunction(object):
                             )
                     hold = Hamiltonian(
                         crystal=self.crystal,
-                        nodedict=self.nodedict,
+                        node=self.node,
                         ham=hk,
                         beta=self.dlr.beta,
                         hdf5file=hdf5file,
@@ -238,7 +242,7 @@ class CorrelationFunction(object):
             logger.debug(hold.occ)
             sigmah = SigmaHartree(
                 crystal=self.crystal,
-                nodedict=self.nodedict,
+                node=self.node,
                 occ=hold.occ,
                 vbare=vbare.k,
                 hdf5file=hdf5file,
@@ -249,7 +253,7 @@ class CorrelationFunction(object):
                 sigmah.Save(f'sigh.{iter}')
             sigmaf = SigmaFock(
                 crystal=self.crystal,
-                nodedict=self.nodedict,
+                node=self.node,
                 occr=hold.occr,
                 vbare=vbare.r,
                 hdf5file=hdf5file,
@@ -260,7 +264,7 @@ class CorrelationFunction(object):
                 sigmaf.Save(f'sigf.{iter}')
             hnew = Hamiltonian(
                 crystal=self.crystal,
-                nodedict=self.nodedict,
+                node=self.node,
                 ham=niham.k,
                 beta=self.dlr.beta,
                 sigmah=sigmah.k,
@@ -320,7 +324,7 @@ class CorrelationFunction(object):
         
         niham = NIHamiltonian(
             crystal=self.crystal,
-            nodedict=self.nodedict,
+            node=self.node,
             hopping=hoppinglist,
             onsite=onsitelist,
             hdf5file=hdf5file,
@@ -329,14 +333,14 @@ class CorrelationFunction(object):
         gbare = GreenBare(
             crystal=self.crystal,
             dlr=self.dlr,
-            nodedict=self.nodedict,
+            node=self.node,
             hamtb=niham.k,
             hdf5file=hdf5file,
             group=group,
         )
         vbare = VBare(
             crystal=self.crystal,
-            nodedict=self.nodedict,
+            node=self.node,
             orboption=loccoulomb,
             intamp=nonloccoulomb,
             ohno=ohno,
@@ -346,7 +350,7 @@ class CorrelationFunction(object):
             group=group,
         )
 
-        if self.nodedict is None:
+        if not self.node.parallel:
             pol_mixer = Mixing()
             sig_mixer = Mixing()
         else:
@@ -361,7 +365,7 @@ class CorrelationFunction(object):
                 # niham_temp = NIHamiltonian(self.crystal,hopping=hoppinglist,onsite=onsitelist,spin=spin,aferro=aferro, valley=valley,site=site,hdf5file=hdf5file,group='test_gw')
                 # gbare_temp = GreenBare(crystal=self.crystal,dlr=self.dlr,hamtb=niham_temp.k,hdf5file=hdf5file,group='test')
                 t0 = time.perf_counter()
-                gold = GreenInt(crystal=self.crystal,dlr=self.dlr,nodedict=self.nodedict,greenbare=gbare.kf,hdf5file=hdf5file,group=group)
+                gold = GreenInt(crystal=self.crystal,dlr=self.dlr,node=self.node,greenbare=gbare.kf,hdf5file=hdf5file,group=group)
                 logger.info(f"Initial chemical potential : {gold.mu}")
                 iter_timing["GreenInt_init"] = time.perf_counter() - t0
                 gold.Save(f'gkf_ini')
@@ -374,7 +378,7 @@ class CorrelationFunction(object):
             # print("Hartree calculation start")
             sigmah = SigmaHartree(
                 crystal=self.crystal,
-                nodedict=self.nodedict,
+                node=self.node,
                 occ=gold.occ,
                 vbare=vbare.k,
                 hdf5file=hdf5file,
@@ -385,7 +389,7 @@ class CorrelationFunction(object):
             # print("Fock calculation start")
             sigmaf = SigmaFock(
                 crystal=self.crystal,
-                nodedict=self.nodedict,
+                node=self.node,
                 occr=gold.occr,
                 vbare=vbare.r,
                 hdf5file=hdf5file,
@@ -395,7 +399,7 @@ class CorrelationFunction(object):
             # print("Fock calculation finish")
             # print("Polarizability calculation start")
             t0 = time.perf_counter()
-            pol = PolLat(crystal=self.crystal,dlr=self.dlr,nodedict=self.nodedict,green=gold.rt,hdf5file=hdf5file,group=group)
+            pol = PolLat(crystal=self.crystal,dlr=self.dlr,node=self.node,green=gold.rt,hdf5file=hdf5file,group=group)
             iter_timing["Polarizability"] = time.perf_counter() - t0
             if iter == 1:
                 pkfold = np.zeros_like(pol.kf)
@@ -404,14 +408,14 @@ class CorrelationFunction(object):
             # print("Polarizability calculation finish")
             # print("Screened coulomb interaction calculation start")
             t0 = time.perf_counter()
-            w = WLat(crystal=self.crystal,dlr=self.dlr,nodedict=self.nodedict,pol=pol.kf,vbare=vbare.k,c=self.c,hdf5file=hdf5file,group=group)
+            w = WLat(crystal=self.crystal,dlr=self.dlr,node=self.node,pol=pol.kf,vbare=vbare.k,c=self.c,hdf5file=hdf5file,group=group)
             iter_timing["WLat"] = time.perf_counter() - t0
             w.Save(f'wkf.{iter}')
             # w.Save(w.ckf,f'wckf.{iter}')
             # print("Screened coulomb interaction calculation finish")
             # print("GW self-energy calculation start")
             t0 = time.perf_counter()
-            sigmagwc = SigmaGWC(crystal=self.crystal,dlr=self.dlr,nodedict=self.nodedict,green=gold.rt,wlat=w.crt,hdf5file=hdf5file,group=group)
+            sigmagwc = SigmaGWC(crystal=self.crystal,dlr=self.dlr,node=self.node,green=gold.rt,wlat=w.crt,hdf5file=hdf5file,group=group)
             iter_timing["SigmaGW"] = time.perf_counter() - t0
             if iter == 1:
                 ckfold = np.zeros_like(sigmagwc.kf)
@@ -421,7 +425,7 @@ class CorrelationFunction(object):
             # print("GW green's function calculation start")
             t0 = time.perf_counter()
 
-            gnew = GreenInt(crystal=self.crystal,dlr=self.dlr,nodedict=self.nodedict,greenbare=gbare.kf,sigmah=sigmah.k,sigmaf=sigmaf.k,sigmagwc=sigmagwc.kf,hdf5file=hdf5file,group=group)
+            gnew = GreenInt(crystal=self.crystal,dlr=self.dlr,node=self.node,greenbare=gbare.kf,sigmah=sigmah.k,sigmaf=sigmaf.k,sigmagwc=sigmagwc.kf,hdf5file=hdf5file,group=group)
             iter_timing["GreenInt"] = time.perf_counter() - t0
             gnew.Save(f'gkf.{iter}')
             # print("GW green's function calculation start")
@@ -459,14 +463,14 @@ class CorrelationFunction(object):
                 w.Save('wkf')
                 zfactor = ZFactor(
                     crystal=self.crystal,
-                    nodedict=self.nodedict,
+                    node=self.node,
                     sigmagwc=sigmagwc,
                     hdf5file=hdf5file,
                     group=group,
                 )
                 sigmastc = SigmaStc(
                     crystal=self.crystal,
-                    nodedict=self.nodedict,
+                    node=self.node,
                     sigmagwc=sigmagwc,
                     hdf5file=hdf5file,
                     group=group,
@@ -488,14 +492,14 @@ class CorrelationFunction(object):
                 self.sigmah = sigmah
                 zfactor = ZFactor(
                     crystal=self.crystal,
-                    nodedict=self.nodedict,
+                    node=self.node,
                     sigmagwc=sigmagwc,
                     hdf5file=hdf5file,
                     group=group,
                 )
                 sigmastc = SigmaStc(
                     crystal=self.crystal,
-                    nodedict=self.nodedict,
+                    node=self.node,
                     sigmagwc=sigmagwc,
                     hdf5file=hdf5file,
                     group=group,
