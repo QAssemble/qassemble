@@ -366,6 +366,7 @@ class V(BLatStc):
         hdf5file: str = None,
         group: str = None,
         q0: float = 0.001,
+        ewald: bool = False,
     ):
         """Initialize the static interaction builder."""
         super().__init__(crystal)
@@ -373,6 +374,7 @@ class V(BLatStc):
         self.r = None
         self.intamp = None
         self.q0 = q0
+        self._vh0 = None
 
         if intamp != None:
             intamplist = []
@@ -412,7 +414,10 @@ class V(BLatStc):
             print("JTH Potential calculation finish")
         elif ohnoyuka:
             print("Ohno-Yukawa calculation start")
-            self.OhnoYukawa()
+            if ewald:
+                self.OhnoYukawaEwald()
+            else:
+                self.OhnoYukawa()
             print("Ohno-Yukawa calculation finish")
         else:
             if intamp != None:
@@ -501,6 +506,7 @@ class V(BLatStc):
         #       self.r = self.K2R(v_data)
         self.r = v_data
         self.k = self.R2K(v_data)
+        self.vhartree = self.k[..., 0] if self._vh0 is None else self._vh0 + vloc
 
         return None
 
@@ -846,6 +852,214 @@ class V(BLatStc):
         gc.collect()
 
         return None
+
+    def OhnoYukawaEwald(self, alpha=None, rcut=None, headavg=True):
+        """Sum the periodic Ohno-Yukawa kernel, open normal to a 2D slab."""
+        from scipy.special import betainc, erfc, erfcx, j0, roots_legendre
+
+        kappa = self.q0
+        if not np.isfinite(kappa) or kappa <= 0:
+            raise ValueError("Ohno-Yukawa Ewald requires q0 > 0.")
+
+        crystal = self.crystal
+        ndim = 2 if crystal.rkgrid[2] == 1 else 3
+        grid = tuple(crystal.rkgrid[:ndim])
+        lat = crystal.avec[:ndim]
+        normal = np.cross(lat[0], lat[1])
+        area = np.linalg.norm(normal)
+        measure = area if ndim == 2 else abs(np.linalg.det(lat))
+        dual = np.linalg.solve(lat @ lat.T, lat)
+        alpha = np.sqrt(np.pi) / measure ** (1 / ndim) if alpha is None else alpha
+        rcut = 24 * np.max(np.linalg.norm(lat, axis=1)) if rcut is None else rcut
+        if not np.isfinite([alpha, rcut]).all() or min(alpha, rcut) <= 0:
+            raise ValueError("Ewald alpha and rcut must be positive and finite.")
+
+        a0, au = 0.529177, 27.2114
+        e2 = au * a0
+        t = kappa / (2 * alpha)
+        self_lr = 2 * alpha / np.sqrt(np.pi) * np.exp(-t**2) - kappa * erfc(t)
+        atom, orb = zip(*(crystal.BAtomOrb(i) for i in range(len(crystal.bind))))
+        density = np.array([m1 == m4 for m1, m4 in orb])
+        basis = crystal.basisc[tuple(atom), :]
+        basis_f = crystal.basisf[tuple(atom), :]
+        frac = basis @ dual.T
+        offset = frac[None, :, :] - frac[:, None, :]
+        height = basis @ (normal / area) if ndim == 2 else np.zeros(len(atom))
+        dz = np.abs(height[None, :] - height[:, None])
+        u = self.vloc.vloc[np.arange(len(atom)), np.arange(len(atom))]
+
+        # Cell FFT uses exp(-ikR). Apply the existing orbital gauge only at the end.
+        kfrac = crystal.kpoint[:, :ndim]
+        kfrac = kfrac - np.floor(kfrac + 0.5)
+        kvec = (2 * np.pi * kfrac) @ dual
+        self._phase_cache = np.exp(2j * np.pi * (
+            (basis_f[:, None, :] - basis_f[None, :, :]) @ crystal.kpoint.T
+        ))
+
+        def lattice_box(extent):
+            bounds = np.ceil(extent).astype(int)
+            return np.indices(tuple(2 * bounds + 1)).reshape(ndim, -1).T - bounds
+
+        # exp(-40) sets the Gaussian cutoffs, independent of the Ohno tail.
+        real_cut = max(rcut, np.sqrt(40) / alpha)
+        labels = lattice_box(real_cut * np.linalg.norm(dual, axis=1)
+                             + np.max(np.abs(offset), axis=(0, 1)))
+        rvec = labels @ lat
+        bins = np.ravel_multi_index((labels % grid).T, grid, order="F")
+        gcut = 2 * alpha * np.sqrt(40)
+        tail_cut = 192 / rcut
+        glabels = lattice_box(max(gcut, tail_cut) * np.linalg.norm(lat, axis=1) / (2 * np.pi) + 0.5)
+        gvec = glabels @ (2 * np.pi * dual)
+        qnorm = kvec @ gvec.T
+        qnorm *= 2
+        qnorm += np.sum(kvec**2, axis=1)[:, None]
+        qnorm += np.sum(gvec**2, axis=1)
+        np.maximum(qnorm, 0, out=qnorm)
+        np.sqrt(qnorm, out=qnorm)
+        gzero = np.flatnonzero(~glabels.any(axis=1))[0]
+        gmask = qnorm <= gcut
+        gmask[0, gzero] = False
+        grow, gcol = np.nonzero(gmask)
+        K = np.hypot(qnorm[grow, gcol], kappa)
+        trow, tcol = np.nonzero(qnorm <= tail_cut)
+        tq, tidx = np.unique(np.round(qnorm[trow, tcol], 12), return_inverse=True)
+        del qnorm, gmask
+
+        def slab_lr(K, z):
+            x = K / (2 * alpha)
+            ap, am = x + alpha * z, x - alpha * z
+            gauss = np.exp(-x**2 - (alpha * z)**2)
+            second = np.exp(-K * z) * erfc(am)
+            pos = am >= 0
+            second[pos] = (gauss * erfcx(np.maximum(am, 0)))[pos]
+            return np.pi / measure * (gauss * erfcx(ap) + second) / K
+
+        nk = len(kvec)
+        if ndim == 2:
+            bare_head = 2 * np.pi / (measure * kappa)
+            radius = np.sqrt(4 * np.pi / (measure * nk))
+            avg_head = 4 * np.pi / (measure * (np.hypot(radius, kappa) + kappa))
+
+            def regular_head(z, exact):
+                # Avoid subtracting two O(1/kappa) heads at weak screening.
+                x = kappa * z
+                if max(x, t) >= 0.05:
+                    return exact - bare_head
+                s = alpha * z
+                nodes, weights = roots_legendre(6)
+                u = t * (1 + nodes) / 2
+                integral = np.exp(x - (u + s)**2) + np.exp(-x - (u - s)**2)
+                return np.pi / (measure * kappa) * (
+                    np.expm1(x) * erfc(s) + np.expm1(-x) * erfc(-s)
+                    - t / np.sqrt(np.pi) * (weights @ integral)
+                )
+
+            uniform = slab_lr(np.array([kappa]), 0.0)[0]
+        else:
+            uniform = 4 * np.pi / measure * np.exp(-t**2) / kappa**2
+            bare_head = 4 * np.pi / (measure * kappa**2)
+            radius = np.cbrt(6 * np.pi**2 / (measure * nk))
+            ratio = radius / kappa
+            avg_head = bare_head * (1 - 3 * ratio**2 / 5 + 3 * ratio**4 / 7) if ratio < 0.01 else (
+                12 * np.pi / measure / radius**2 * (1 - np.arctan(ratio) / ratio)
+            )
+
+            def regular_head(z, exact):
+                return bare_head * np.expm1(-t**2)
+
+        uniform_regular = regular_head(0.0, uniform)
+
+        def ohno_tail(r, a):
+            # Stable 1/sqrt(r*r+a*a) - 1/r, including all orders of the r^-3 tail.
+            h = np.hypot(r, a)
+            return -(a / h)**2 / (r * (1 + r / h)) * np.exp(-kappa * r)
+
+        def sum_images(rows, values):
+            return (np.bincount(rows, weights=values.real, minlength=nk)
+                    + 1j * np.bincount(rows, weights=values.imag, minlength=nk))
+
+        # Integrate the smooth tail over [rcut/2, infinity) and sample at k+G.
+        # The nearest nonzero G images matter near Brillouin-zone boundaries.
+        # shortcut: neglect tail images with |k+G|*rcut > 192, raise if resolved.
+        quadrature = []
+        lo, limit = rcut / 2, max(rcut, 36 / kappa)
+        while lo < limit:
+            hi = min(2 * lo, limit)
+            active = tq * lo < 256
+            if not np.any(active):
+                break
+            nodes, weights = roots_legendre(16 + int(0.6 * (hi - lo) * np.max(tq[active])))
+            rho = (hi + lo + (hi - lo) * nodes) / 2
+            kr = rho[:, None] * tq[active]
+            angular = j0(kr) if ndim == 2 else np.sinc(kr / np.pi)
+            # For k != 0, smoothly taper the highly oscillatory far endpoint.
+            angular *= 1 - betainc(6, 6, np.clip(kr / 128 - 1, 0, 1))
+            shell = (2 * np.pi if ndim == 2 else 4 * np.pi) / measure * rho ** (ndim - 1)
+            blend = betainc(6, 6, np.clip(2 * rho / rcut - 1, 0, 1))
+            quadrature.append((rho, active, angular * (weights * (hi - lo) / 2 * shell * blend)[:, None]))
+            lo = hi
+
+        geometry, tail, kernels = {}, {}, {}
+        if ndim == 3:
+            long_3d = 4 * np.pi / measure * np.exp(-(K / (2 * alpha))**2) / K**2
+        self.nonlock = np.zeros_like(self.nonlock)
+        self._vh0 = np.zeros(self.nonlock.shape[:-1], dtype=complex)
+        for i, j in itertools.product(range(len(atom)), repeat=2):
+            f, z = offset[i, j], dz[i, j]
+            key = tuple(np.round(np.r_[f, z], 12))
+            if key not in geometry:
+                rho = np.linalg.norm(rvec + f @ lat, axis=1)
+                mask = rho <= real_cut
+                rho, r = rho[mask], np.hypot(rho[mask], z)
+                nz = r > 0
+                short = np.empty_like(r)
+                x = alpha * r[nz]
+                short[nz] = 0.5 / r[nz] * (
+                    np.exp(-kappa * r[nz]) * erfc(x - t)
+                    + np.exp(-x**2 - t**2) * erfcx(x + t)
+                )
+                short[~nz] = -self_lr
+                keep = 1 - betainc(6, 6, np.clip(2 * rho[nz] / rcut - 1, 0, 1))
+                long = slab_lr(K, z) if ndim == 2 else long_3d
+                head = slab_lr(np.array([kappa]), z)[0] if ndim == 2 else uniform
+                gphase = np.exp(2j * np.pi * (glabels @ f))
+                lr = sum_images(grow, long * gphase[gcol])
+                phase = np.exp(2j * np.pi * (kfrac @ f))
+                geometry[key] = (r, nz, short, keep, bins[mask], lr, phase, gphase[tcol], head)
+
+            for s, sp in itertools.product(range(crystal.ns), repeat=2):
+                U = abs((u[i, s, sp] + u[j, s, sp]) / 2)
+                if U == 0:
+                    if density[i] and density[j]:
+                        self._vh0[i, j, s, sp] = -e2 * uniform
+                    continue
+                a = e2 / U  # Å, equivalent to a0 / U in atomic units.
+                cachekey = key, a, i == j
+                if cachekey not in kernels:
+                    r, nz, short, keep, rbins, lr, phase, tail_phase, head = geometry[key]
+                    sr = short.copy()
+                    sr[nz] += keep * ohno_tail(r[nz], a)
+                    if i != j:
+                        sr[~nz] += 1 / a
+                    cell = np.bincount(rbins, weights=sr, minlength=nk).reshape(grid, order="F")
+                    tkey = key[-1], a
+                    if tkey not in tail:
+                        corr = np.zeros(len(tq))
+                        for rho, active, weight in quadrature:
+                            corr[active] += ohno_tail(np.hypot(rho, z), a) @ weight
+                        tail[tkey] = corr
+                    corr_k = sum_images(trow, tail[tkey][tidx] * tail_phase)
+                    value = np.fft.fftn(cell).ravel(order="F") + (lr + corr_k) * phase
+                    h0 = value[0].real
+                    reg = regular_head(z, head)
+                    value[0] = h0 + (reg + avg_head if headavg else head)
+                    kernels[cachekey] = e2 * value, h0, head, reg
+
+                value, h0, head, reg = kernels[cachekey]
+                self.nonlock[i, j, s, sp] = value * self._phase_cache[i, j].conj()
+                hartree_head = reg - uniform_regular if density[i] and density[j] else head
+                self._vh0[i, j, s, sp] = e2 * (h0 + hartree_head)
+        self.nonlocr = self.K2R(self.nonlock)
 
     #   def RMin(self, d: np.ndarray, a: int, b: int, rvec: np.ndarray):
 
