@@ -1050,9 +1050,29 @@ class SigmaFock(FLatStc):
         return None
 
 
+_UNSET = object()
+
+
+def _resolve_keyword(value, alias, name, alias_name):
+    if value is not _UNSET and alias is not _UNSET:
+        raise TypeError(f"Specify only one of '{name}' and '{alias_name}'.")
+    if value is not _UNSET:
+        return value
+    return None if alias is _UNSET else alias
+
+
 class Hamiltonian(FLatStc):
 
-    def __init__(self, crystal: Crystal, node: Optional[Node] = None, ham: np.ndarray = None, beta: float = None, sigmah: np.ndarray = None, sigmaf: np.ndarray = None, sigmac: np.ndarray = None, z : np.ndarray = None, hdf5file: str = "glob.h5", group: str = None,):
+    def __init__(
+        self, crystal: Crystal, node: Optional[Node] = None, ham=_UNSET,
+        beta: float = None, sigmah=_UNSET, sigmaf=_UNSET,
+        sigmac: np.ndarray = None, z: np.ndarray = None,
+        hdf5file: str = "glob.h5", group: str = None, *,
+        h0=_UNSET, sigh=_UNSET, sigf=_UNSET, mu: Optional[float] = None,
+    ):
+        ham = _resolve_keyword(ham, h0, "ham", "h0")
+        sigmah = _resolve_keyword(sigmah, sigh, "sigmah", "sigh")
+        sigmaf = _resolve_keyword(sigmaf, sigf, "sigmaf", "sigf")
         super().__init__(crystal, node)
 
         self.occ = None
@@ -1074,7 +1094,11 @@ class Hamiltonian(FLatStc):
         # self.muold = mu
         logger.info("Hamiltonian with Self-energy Calculation Start")
         self.CalMu0()
-        self.SearchMu()
+        if mu is None:
+            self.SearchMu()
+        else:
+            self.mu = mu
+            self.UpdateMu()
         logger.info("Hamiltonian with Self-energy Calculation Finish")
 
     def CalMu0(self) -> np.ndarray:
@@ -1103,9 +1127,13 @@ class Hamiltonian(FLatStc):
                 for js in range(ns):
                     diag_vals = np.diag(eigval[:, :, js, ik])
                     if np.any((diag_vals < 0.0) | (diag_vals > 1.0)):
-                        logger.error("Error : The z-factor was calculated incorrectly. Please rerun the code.")
-                        logger.error(diag_vals)
-                        sys.exit()
+                        message = f"Z-factor eigenvalues outside [0, 1]: {diag_vals}"
+                        if self.node.parallel:
+                            # Peers may already be in the next collective.
+                            rank = self.node.world.Get_rank()
+                            print(f"MPI rank {rank}: {message}", file=sys.stderr, flush=True)
+                            self.node.abort(1)
+                        raise ValueError(message)
 
                     sqrt_diag = np.sqrt(diag_vals)
                     transform = eigvec[:, :, js, ik]
@@ -1289,17 +1317,51 @@ class HamiltonianAB(FLatStc):
 
         return None
     
+def _resolve_sigma_input(sigmagwc, sigmac, beta, node):
+    if sigmagwc is not None:
+        if sigmac is not None or beta is not None:
+            raise TypeError("Specify either 'sigmagwc' or 'sigmac' with 'beta'.")
+        return (node if node is not None else sigmagwc.node), sigmagwc.dlr.beta
+    if sigmac is None or beta is None:
+        raise TypeError("Specify 'sigmagwc' or both 'sigmac' and 'beta'.")
+    if sigmac.ndim != 5 or sigmac.shape[-1] == 0:
+        raise ValueError("sigmac must have shape (orb, orb, spin, k, frequency) with a first frequency slot.")
+    return node, beta
+
+
+def _sigma_at_lowest_matsubara(sigmagwc, sigmac, beta):
+    if sigmac is not None:
+        return sigmac[..., 0]
+
+    samples = sigmagwc.kf
+    norb, _, ns, nk, _ = samples.shape
+    dlr = sigmagwc.dlr
+    sigma0 = np.zeros((norb, norb, ns, nk), dtype=np.complex128)
+    iw0 = np.array([np.pi / beta]) * 1j
+    for iorb in range(norb):
+        for jorb in range(norb):
+            for js in range(ns):
+                for ik in range(nk):
+                    ff = samples[iorb, jorb, js, ik, :]
+                    fxx = dlr.dF.dlr_from_matsubara(ff, beta=beta, xi=-1)
+                    val = dlr.dF.eval_dlr_freq(fxx[:, None, None], iw0, beta=beta, xi=-1)
+                    sigma0[iorb, jorb, js, ik] = val[0, 0, 0]
+    return sigma0
+
+
 class ZFactor(FLatStc):
 
-    def __init__(self, crystal : Crystal, sigmagwc = None, node: Optional[Node] = None, hdf5file : str = 'glob.h5',group : str = None):
-
-        if sigmagwc is not None:
-            node = node if node is not None else sigmagwc.node
-
+    def __init__(
+        self, crystal: Crystal, sigmagwc=None, node: Optional[Node] = None,
+        hdf5file: str = "glob.h5", group: str = None, *,
+        sigmac: Optional[np.ndarray] = None, beta: Optional[float] = None,
+    ):
+        node, beta = _resolve_sigma_input(sigmagwc, sigmac, beta, node)
         super().__init__(crystal, node=node)
 
         self.sigmagwc = sigmagwc
-        self.beta = sigmagwc.dlr.beta
+        self.sigmac = sigmac
+        self.beta = beta
         self.r = None
         self.k = None
         self.hdf5file = hdf5file
@@ -1308,45 +1370,15 @@ class ZFactor(FLatStc):
 
         logger.info("Z-factor Calculation Start")
         self.Cal()
-        self.Check(self.k)
+        if self.sigmagwc is not None:
+            self.Check(self.k)
         logger.info("Z-factor Calculation Finish")
 
     def Cal(self):
 
-        norb, _, ns, nk, nfreq = self.sigmagwc.kf.shape
-        dlr = self.sigmagwc.dlr
-        beta = self.beta
-
-        # DLR Matsubara -> evaluate at lowest uniform Matsubara frequency
-        sigma0 = np.zeros((norb, norb, ns, nk), dtype=np.complex128)
-        iw0 = np.array([np.pi / beta]) * 1j 
-        # omega = dlr.MatsubaraFermionUniform(dlr.cutoff, beta=beta) * 1j
-        for iorb in range(norb):
-            for jorb in range(norb):
-                for js in range(ns):
-                    for ik in range(nk):
-                        ff = self.sigmagwc.kf[iorb, jorb, js, ik, :]
-                        fxx = dlr.dF.dlr_from_matsubara(ff, beta=beta, xi=-1)
-                        val = dlr.dF.eval_dlr_freq(fxx[:, None, None], iw0, beta=beta, xi=-1)
-                        sigma0[iorb, jorb, js, ik] = val[0, 0, 0]
-
-        iw = 1j * beta / (2.0 * np.pi)
-
-        tempmat = np.zeros((norb, norb, ns, nk), dtype=np.complex128)
-
-        # for jorb in range(norb):
-        #     for iorb in range(norb):
-        #         if (iorb == jorb):
-        #             tempmat[iorb, jorb, :, :] = 1.0 - iw * (
-        #                 sigma0[iorb, jorb, :, :]
-        #                 - np.conjugate(sigma0[jorb, iorb, :, :])
-        #             )
-        #         else:
-        #             tempmat[iorb, jorb, :, :] = - iw * (
-        #                 sigma0[iorb, jorb, :, :]
-        #                 - np.conjugate(sigma0[jorb, iorb, :, :])
-        #             )
-
+        sigma0 = _sigma_at_lowest_matsubara(self.sigmagwc, self.sigmac, self.beta)
+        norb = sigma0.shape[0]
+        iw = 1j * self.beta / (2.0 * np.pi)
         sigma0_dag = np.transpose(np.conjugate(sigma0), (1, 0, 2, 3))
 
         tempmat = np.asfortranarray(iw * (sigma0 - sigma0_dag), dtype=np.complex128)
@@ -1354,9 +1386,6 @@ class ZFactor(FLatStc):
         tempmat[diag_idx, diag_idx, :, :] += 1.0
 
         z = self.Inverse(tempmat)
-
-        # Validate z-factor: eigenvalues must be in (0, 1]
-        
 
         self.k = z
         self.r = self.K2R(z)
@@ -1397,15 +1426,17 @@ class ZFactor(FLatStc):
 
 class SigmaStc(FLatStc):
 
-    def __init__(self, crystal : Crystal, sigmagwc = None, node: Optional[Node] = None, hdf5file : str = 'glob.h5',group : str = None):
-
-        if sigmagwc is not None:
-            node = node if node is not None else sigmagwc.node
-
+    def __init__(
+        self, crystal: Crystal, sigmagwc=None, node: Optional[Node] = None,
+        hdf5file: str = "glob.h5", group: str = None, *,
+        sigmac: Optional[np.ndarray] = None, beta: Optional[float] = None,
+    ):
+        node, beta = _resolve_sigma_input(sigmagwc, sigmac, beta, node)
         super().__init__(crystal, node=node)
 
         self.sigmagwc = sigmagwc
-        self.beta = sigmagwc.dlr.beta
+        self.sigmac = sigmac
+        self.beta = beta
         self.r = None
         self.k = None
         self.hdf5file = hdf5file
@@ -1418,23 +1449,9 @@ class SigmaStc(FLatStc):
 
     def Cal(self):
 
-        norb, _, ns, nk, nfreq = self.sigmagwc.kf.shape
-        dlr = self.sigmagwc.dlr
-        beta = self.beta
-
-        # DLR Matsubara -> evaluate at lowest uniform Matsubara frequency
-        sigma0 = np.zeros((norb, norb, ns, nk), dtype=np.complex128)
-        iw0 = np.array([np.pi / beta]) * 1j
-        for iorb in range(norb):
-            for jorb in range(norb):
-                for js in range(ns):
-                    for ik in range(nk):
-                        ff = self.sigmagwc.kf[iorb, jorb, js, ik, :]
-                        fxx = dlr.dF.dlr_from_matsubara(ff, beta=beta, xi=-1)
-                        val = dlr.dF.eval_dlr_freq(fxx[:, None, None], iw0, beta=beta, xi=-1)
-                        sigma0[iorb, jorb, js, ik] = val[0, 0, 0]
-
-        tempmat = np.zeros((norb, norb, ns, nk), dtype=np.complex128)
+        sigma0 = _sigma_at_lowest_matsubara(self.sigmagwc, self.sigmac, self.beta)
+        norb, _, ns, nk = sigma0.shape
+        tempmat = np.zeros((norb, norb, ns, nk), dtype=np.complex128, order="F")
 
         for jorb in range(norb):
             for iorb in range(norb):

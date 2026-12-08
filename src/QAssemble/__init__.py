@@ -18,3 +18,6 @@ from .FPathStc import *
 from .BPathDyn import *
 from .BPathStc import *
 from .Projector import *
+
+# Main-style names retain the MPI_DLR constructors.
+from .FLatStc import Hamiltonian as H, SigmaStc as SigStc, ZFactor as Z
