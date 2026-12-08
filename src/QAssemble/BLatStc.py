@@ -877,7 +877,11 @@ class V(BLatStc):
         a0, au = 0.529177, 27.2114
         e2 = au * a0
         t = kappa / (2 * alpha)
-        self_lr = 2 * alpha / np.sqrt(np.pi) * np.exp(-t**2) - kappa * erfc(t)
+        gaussian_zero = 2 * alpha / np.sqrt(np.pi) * np.exp(-t**2)
+        self_lr = gaussian_zero - kappa * erfc(t)
+        # Moments of exp(-(t/u)^2), 0 <= u <= 1, for the smooth long-range kernel.
+        lr_m2 = (gaussian_zero - 2 * t**2 * self_lr) / 3
+        lr_m4 = (gaussian_zero - 2 * t**2 * lr_m2) / 5
         atom, orb = zip(*(crystal.BAtomOrb(i) for i in range(len(crystal.bind))))
         density = np.array([m1 == m4 for m1, m4 in orb])
         basis = crystal.basisc[tuple(atom), :]
@@ -1006,26 +1010,30 @@ class V(BLatStc):
         self._vh0 = np.zeros(self.nonlock.shape[:-1], dtype=complex)
         for i, j in itertools.product(range(len(atom)), repeat=2):
             f, z = offset[i, j], dz[i, j]
-            key = tuple(np.round(np.r_[f, z], 12))
+            key = (*f, z)
             if key not in geometry:
                 rho = np.linalg.norm(rvec + f @ lat, axis=1)
                 mask = rho <= real_cut
                 rho, r = rho[mask], np.hypot(rho[mask], z)
-                nz = r > 0
+                # Where the full Ohno term is retained, combine it with -phi_L
+                # directly so no two 1/r terms need to cancel near the origin.
+                near = (alpha * r <= 0.01) & (rho <= rcut / 2)
+                far = ~near
                 short = np.empty_like(r)
-                x = alpha * r[nz]
-                short[nz] = 0.5 / r[nz] * (
-                    np.exp(-kappa * r[nz]) * erfc(x - t)
+                x = alpha * r[far]
+                short[far] = 0.5 / r[far] * (
+                    np.exp(-kappa * r[far]) * erfc(x - t)
                     + np.exp(-x**2 - t**2) * erfcx(x + t)
                 )
-                short[~nz] = -self_lr
-                keep = 1 - betainc(6, 6, np.clip(2 * rho[nz] / rcut - 1, 0, 1))
+                x2 = (alpha * r[near])**2
+                short[near] = -self_lr + x2 * (lr_m2 - 0.5 * x2 * lr_m4)
+                keep = 1 - betainc(6, 6, np.clip(2 * rho[far] / rcut - 1, 0, 1))
                 long = slab_lr(K, z) if ndim == 2 else long_3d
                 head = slab_lr(np.array([kappa]), z)[0] if ndim == 2 else uniform
                 gphase = np.exp(2j * np.pi * (glabels @ f))
                 lr = sum_images(grow, long * gphase[gcol])
                 phase = np.exp(2j * np.pi * (kfrac @ f))
-                geometry[key] = (r, nz, short, keep, bins[mask], lr, phase, gphase[tcol], head)
+                geometry[key] = (r, near, short, keep, bins[mask], lr, phase, gphase[tcol], head)
 
             for s, sp in itertools.product(range(crystal.ns), repeat=2):
                 U = abs((u[i, s, sp] + u[j, s, sp]) / 2)
@@ -1036,11 +1044,11 @@ class V(BLatStc):
                 a = e2 / U  # Å, equivalent to a0 / U in atomic units.
                 cachekey = key, a, i == j
                 if cachekey not in kernels:
-                    r, nz, short, keep, rbins, lr, phase, tail_phase, head = geometry[key]
+                    r, near, short, keep, rbins, lr, phase, tail_phase, head = geometry[key]
                     sr = short.copy()
-                    sr[nz] += keep * ohno_tail(r[nz], a)
-                    if i != j:
-                        sr[~nz] += 1 / a
+                    sr[~near] += keep * ohno_tail(r[~near], a)
+                    include = near & ((i != j) | (r > 0))
+                    sr[include] += np.exp(-kappa * r[include]) / np.hypot(r[include], a)
                     cell = np.bincount(rbins, weights=sr, minlength=nk).reshape(grid, order="F")
                     tkey = key[-1], a
                     if tkey not in tail:

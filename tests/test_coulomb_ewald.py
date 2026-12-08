@@ -14,7 +14,7 @@ from test_coulomb_kernel_convention import _graphene, _vloc_option
 E2 = 27.2114 * 0.529177  # eV angstrom
 
 
-def _two_site_input(lattice, positions, kgrid, coordinates="C"):
+def _one_orbital_site_input(lattice, positions, kgrid, coordinates="C"):
     return {
         "RVec": lattice,
         "Basis": [[position, 1] for position in positions],
@@ -34,7 +34,7 @@ def test_t1_short_ranged_ewald_matches_legacy_complex_kernel(dimension):
     if dimension == 2:
         crystal = _graphene()
     else:
-        crystal = Crystal(cry=_two_site_input(
+        crystal = Crystal(cry=_one_orbital_site_input(
             4.0 * np.eye(3), [[0, 0, 0], [1.0, 0.5, 0.5]], [4, 4, 4],
         ))
     q0 = 5.0  # inverse angstrom
@@ -66,7 +66,7 @@ def test_t2_exact_kernel_is_independent_of_ewald_split_and_cutoff(q0):
 
 def test_t3_common_k_and_m_are_independent_of_kgrid():
     coarse = _graphene()
-    fine = Crystal(cry=_two_site_input(
+    fine = Crystal(cry=_one_orbital_site_input(
         coarse.avec, coarse.basisf, [12, 12, 1], coordinates="F",
     ))
     v_coarse, v_fine = _ewald(coarse), _ewald(fine)
@@ -85,7 +85,7 @@ def test_t4_interlayer_hartree_retains_unscreened_sheet_term():
     dz, area = 1000.0, 1.0
     differences = []
     for c in (2500.0, 5000.0):
-        crystal = Crystal(cry=_two_site_input(
+        crystal = Crystal(cry=_one_orbital_site_input(
             np.diag([1.0, 1.0, c]), [[0, 0, 0], [0, 0, dz]], [2, 2, 1],
         ))
         v = _ewald(crystal, q0=1e-8, U=100.0)
@@ -98,7 +98,7 @@ def test_t4_interlayer_hartree_retains_unscreened_sheet_term():
 
 def test_t5_rocksalt_point_charge_madelung_constant():
     r_nn = 2.0
-    crystal = Crystal(cry=_two_site_input(
+    crystal = Crystal(cry=_one_orbital_site_input(
         r_nn * np.array([[0, 1, 1], [1, 0, 1], [1, 1, 0]]),
         [[0, 0, 0], [r_nn, 0, 0]], [2, 2, 2],
     ))
@@ -126,7 +126,7 @@ def test_t6_explicit_ewald_off_is_bitwise_identical_to_default():
 @pytest.fixture
 def graphene_hf_case(tmp_path):
     graphene = _graphene()
-    cry = _two_site_input(graphene.avec, graphene.basisf, [2, 2, 1], coordinates="F")
+    cry = _one_orbital_site_input(graphene.avec, graphene.basisf, [2, 2, 1], coordinates="F")
     hopping = {((0, 0), (1, 0)): {1.0: [[0, 0, 0], [-1, 0, 0], [0, -1, 0]]}}
     onsite = {0: {(0, 0): -0.25, (1, 0): 0.25}}
     beta = 0.5
@@ -195,3 +195,47 @@ def test_t7_first_hartree_step_uses_unseeded_reference(graphene_hf_case, asite):
 def test_ewald_rejects_zero_screening():
     with pytest.raises(ValueError):
         _ewald(_graphene(), q0=0.0)
+
+
+def _close_pair_ewald(xs, U=6.0, q0=5.0):
+    crystal = Crystal(cry=_one_orbital_site_input(
+        np.diag([4.0, 4.0, 20.0]), [[x, 0.0, 0.0] for x in xs], [4, 4, 1],
+    ))
+    options = _vloc_option(U)
+    options["option"] = dict.fromkeys(range(1, len(xs) + 1), options["option"][1])
+    v = V(crystal=crystal, orboption=options, ohnoyuka=True, ewald=True, q0=q0)
+    v.OhnoYukawaEwald(headavg=False)
+    return v
+
+
+def test_ewald_near_coincident_images_are_invariant_to_atom_order():
+    xs = np.array([0.0, 4.0 - 1e-12, 4.0])
+    order = [0, 2, 1]
+    before, after = _close_pair_ewald(xs), _close_pair_ewald(xs[order])
+    restore = np.argsort(order)
+
+    # Both calculations must assign the same value to the 0-to-4 Å image bond.
+    image, = np.flatnonzero(np.all(before.crystal.rvec == [-1, 0, 0], axis=1))
+    np.testing.assert_allclose(
+        after.nonlocr[restore[0], restore[2], 0, 0, image], before.nonlocr[0, 2, 0, 0, image],
+        rtol=0, atol=1e-10, equal_nan=False, err_msg="x=0 to x=4 Å at R=(-1,0,0)",
+    )
+    for name in ("nonlocr", "nonlock"):
+        np.testing.assert_allclose(
+            getattr(after, name)[restore[:, None], restore], getattr(before, name),
+            rtol=0, atol=1e-10, equal_nan=False, err_msg=name,
+        )
+
+
+def test_ewald_real_space_is_continuous_at_coincident_distinct_sites():
+    U, q0 = 6.0, 5.0
+    distances = np.array([1e-12, 1e-9, 1e-6])
+    v = _close_pair_ewald([0.0, 0.0, *distances], U=U, q0=q0)
+    # The reference is a distinct-site pair, not the excluded onsite self term.
+    # Other images in the R=0 bin are at least about 16 Å away and screened out.
+    r0 = v.nonlocr[0, 1:, 0, 0, 0]
+    actual = r0[1:] - r0[0]
+    a = E2 / U
+    expected = E2 * (np.exp(-q0 * distances) / np.hypot(distances, a) - 1 / a)
+
+    np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-10, equal_nan=False)
