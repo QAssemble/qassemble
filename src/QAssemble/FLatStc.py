@@ -1186,10 +1186,7 @@ class Hamiltonian(FLatStc):
 
             occ_local += occk[..., irk]
 
-        if self.node.parallel:
-            occ = self.node.allreduce_k(occ_local)
-        else:
-            occ = np.array(occ_local, dtype=np.complex128, copy=True)
+        occ = self.node.allreduce_k(occ_local)
         occ /= nk_global
 
         self.occ = occ

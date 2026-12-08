@@ -535,7 +535,7 @@ class Run:
 
         return check
 
-    def BuildNodeDict(self):
+    def BuildNode(self):
 
         control = self.control
         kgrid = control["crystal"]["KGrid"]
@@ -597,7 +597,7 @@ class Run:
         cry = control["crystal"]
         ft = control["ft"]
 
-        node = self.BuildNodeDict()
+        node = self.BuildNode()
 
         func = CorrelationFunction(cry=cry, ft=ft, node=node)
 

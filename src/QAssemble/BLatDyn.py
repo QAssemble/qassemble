@@ -168,18 +168,16 @@ class BLatDyn(object):
         return moment, high
 
     def F2T(self, bf: np.ndarray) -> np.ndarray:
-        if self.node.parallel:
-            bf_full = self.node.allreduce_ft(bf, len(self.dlr.nu), "b")
-        else:
-            bf_full = np.asfortranarray(bf, dtype=np.complex128)
+        bf_full = np.asfortranarray(
+            self.node.allreduce_ft(bf, len(self.dlr.nu), "b"), dtype=np.complex128
+        )
 
         return self._f2t_serial(bf_full)
 
     def T2F(self, btau: np.ndarray) -> np.ndarray:
-        if self.node.parallel:
-            btau_full = self.node.allreduce_ft(btau, len(self.dlr.tauB), "b")
-        else:
-            btau_full = np.asfortranarray(btau, dtype=np.complex128)
+        btau_full = np.asfortranarray(
+            self.node.allreduce_ft(btau, len(self.dlr.tauB), "b"), dtype=np.complex128
+        )
 
         return self._t2f_serial(btau_full)
 

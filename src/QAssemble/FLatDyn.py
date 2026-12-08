@@ -645,11 +645,7 @@ class GreenInt(FLatDyn):
 
         
         occ_local = occk.sum(axis=3)
-        if self.node.parallel:
-            occ = self.node.allreduce_k(occ_local)
-        else:
-            occ = np.array(occ_local, dtype=np.complex128, copy=True)
-        occ = occ / nk_global
+        occ = self.node.allreduce_k(occ_local) / nk_global
         self.occ = occ
         self.occk = occk
         

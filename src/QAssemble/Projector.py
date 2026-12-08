@@ -1,26 +1,8 @@
 # import numpy as np
-# from .MPIManager import MPIManager, FLatDynMPI
 # import h5py
 
 # class Projector(object):
 
-#     def __init__(self, mpimanager : MPIManager):
-
-
-#         # self.ns = crystal.ns
-#         self.mpimanager = mpimanager
-#         self.probspace = {}
-#         self.fimpdict = {}
-#         self.bimpdict = {}
-#         self.nspace = len(mpimanager.crystal.basisc)
-#         self.forb = 0
-#         self.borb = 0
-
-#         # if (projector != None):
-#         #     self.Cal(projector)
-
-#         # return None
-    
 #     # def Cal(self, projector : dict):
         
 #     #     for key, val in projector.items():
@@ -138,44 +120,3 @@
 #     #     # self.Cal(impdict)
 
 #     #     return impdict
-        
-#     def Load(self, path : str):
-
-#         glob = h5py.File(path+'/global.dat')
-#         nbndf = glob['full_space']['gw']['nbndf'][:]
-#         includebands = glob['combasis_fermion']['include_bands'][:]
-#         numwann = glob['combasis_fermion']['num_wann']
-#         correlated = glob['combasis_boson']['wan_correlated'][:]
-
-#         nk = self.mpimanager.crystal.nk
-#         nf = glob['full_space']['gw']['n_omega'][:]
-#         ntau = glob['full_space']['gw']['n_tau'][:]
-#         nprock = glob['comweiss_fermion']['nproc_k'][:]
-#         nprocf = glob['comweiss_fermion']['nproc_w'][:]
-#         glob.close()
-
-#         nodedict = self.mpimanager.mpidict[(nk, nf, ntau, nprock, nprocf)]
-#         commk = nodedict['commk']
-#         rank = commk.Get_rank()
-#         nk_loc = len(self.mpimanager.klocal2global[rank])
-
-#         fpfl = np.zeros((nbndf[0], numwann[0], nk_loc, self.mpimanager.crystal.ns), dtype=np.complex128)
-#         fplc = np.zeros((numwann[0], len(correlated), self.mpimanager.crystal.ns, self.nspace), dtype=np.complex128)
-
-#         for js in range(self.mpimanager.crystal.ns):
-#             for j in range(numwann[0]):
-#                 for i in includebands:
-#                     for ik in range(nk_loc):
-#                         fpfl[i, j, ik, js] = 1.0
-
-#         for ispace in range(self.nspace):
-#             for js in range(self.mpimanager.crystal.ns):
-#                 for j in correlated:
-#                     for i in range(numwann[0]):
-#                         fplc[i, j, js, ispace] = 1.0
-
-#         self.fpfl = fpfl
-#         self.fplc = fplc
-
-#         return None
-                
