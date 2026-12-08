@@ -11,7 +11,6 @@ import numpy as np
 import scipy.linalg
 import scipy.optimize
 from scipy.integrate import trapezoid
-from mpi4py import MPI
 
 from .Crystal import Crystal
 from .utility.Common import Common
@@ -47,35 +46,6 @@ class FLatStc(object):
 
         return matinv
 
-    def _kr_global_indices(self, loc2glob_key: str, nloc: int) -> list:
-
-        if not self.node.parallel:
-            return list(range(nloc))
-
-        from .utility.MPIManager import MPIFunction
-
-        mf = MPIFunction()
-        rank = self.node["commk"].Get_rank()
-        loc2glob = self.node[loc2glob_key]
-
-        idx = []
-        for iloc in range(nloc):
-            _, iglob = mf.KRLocal2Global([rank, iloc], loc2glob)
-            idx.append(iglob)
-
-        return idx
-
-    def _slice_local_kr(self, mat: np.ndarray, loc2glob_key: str) -> np.ndarray:
-
-        if not self.node.parallel:
-            return mat
-
-        rank = self.node["commk"].Get_rank()
-        nloc = len(self.node[loc2glob_key][rank])
-        idx = self._kr_global_indices(loc2glob_key, nloc)
-
-        return np.asfortranarray(np.take(mat, idx, axis=-1))
-
     def K2R(self, matk: np.ndarray = None) -> np.ndarray:
 
         
@@ -87,7 +57,7 @@ class FLatStc(object):
         nrk = matk.shape[3]
 
         tempmat = copy.deepcopy(matk)
-        kglob = self._kr_global_indices("kloc2glob", nrk)
+        kglob = self.node.klocal
 
         for irk in range(nrk):
             for js in range(ns):
@@ -135,7 +105,7 @@ class FLatStc(object):
             matk = Fourier.FLatStcR2K(tempmat, rkgrid)
 
         nkout = matk.shape[3]
-        kglob = self._kr_global_indices("kloc2glob", nkout)
+        kglob = self.node.klocal
 
         for irk in range(nkout):
             for js in range(ns):
@@ -413,7 +383,7 @@ class FLatStc(object):
         if hasattr(self, "hkmu0") and self.hkmu0 is not None:
             nrk = self.hkmu0.shape[3]
         else:
-            nrk = self._nk_local()
+            nrk = self.node.nk_local
 
         chem = np.zeros((norb, norb, ns, nrk), dtype=np.complex128)
 
@@ -514,10 +484,7 @@ class FLatStc(object):
                         )
                         if abs(err) > 1.0e-6:
                             logger.error(errmessage)
-                            if self.node.parallel:
-                                MPI.COMM_WORLD.Abort(1)
-                            else:
-                                sys.exit(1)
+                            self.node.abort(1)
         return None
 
     def CheckGroup(self, filepath: str, group: str):
@@ -681,7 +648,7 @@ class NIHamiltonian(FLatStc):
         # Hermitian check
         tempmat = np.asfortranarray(tempmat.reshape((norb, norb, ns, nk), order="F"))
 
-        self.r = self._slice_local_kr(tempmat, "rloc2glob")
+        self.r = self.node.slice_kr(tempmat, -1, "r", global_first=True)
         hamtb = self.R2K(self.r)
 
         self.HermitianCheck(hamtb)
@@ -824,43 +791,23 @@ class SigmaHartree(FLatStc):
         # self.MakeDyn()
         logger.info("Hartree Self-energy Calculation Finish")
 
-    def _get_vbare_k0(self) -> np.ndarray:
-
-        if not self.node.parallel:
-            return np.array(self.vbare[..., 0], dtype=np.complex128, copy=True)
-
-        from .utility.MPIManager import MPIFunction
-
-        commk = self.node["commk"]
-        mf = MPIFunction()
-        owner = mf.KRGlobal2Local(0, self.node["kloc2glob"])
-
-        if owner is None:
-            raise ValueError("Global k-index 0 was not found in kloc2glob.")
-
-        owner_rank, local_idx = owner
-        vk0 = None
-
-        if commk.Get_rank() == owner_rank:
-            vk0 = np.array(self.vbare[..., local_idx], dtype=np.complex128, copy=True)
-
-        vk0 = commk.bcast(vk0, root=owner_rank)
-
-        return vk0
-
     def Cal(self):
         # vbare = self.vbare.k
         occ = self.occ
         # vk = self.vbare.Double2Quad(self.vbare.k)
         norbc = len(self.crystal.find)  # occk.shape[0]
         ns = self.crystal.ns  # occk.shape[2]
-        if self.node.parallel:
-            rank = self.node["commk"].Get_rank()
-            nk = len(self.node["kloc2glob"][rank])
-        else:
-            nk = len(self.crystal.kpoint)  # occk.shape[3]
+        nk = self.node.nk_local
         norb = len(self.crystal.bind)  # vbare.shape[0]
-        vk0 = self._get_vbare_k0()
+        if self.node.parallel:
+            commk = self.node.commk
+            owner_rank, local_idx = self.node.locate_k(0)
+            vk0 = None
+            if commk.Get_rank() == owner_rank:
+                vk0 = np.array(self.vbare[..., local_idx], dtype=np.complex128, copy=True)
+            vk0 = commk.bcast(vk0, root=owner_rank)
+        else:
+            vk0 = np.array(self.vbare[..., 0], dtype=np.complex128, copy=True)
 
         # onsite = self.R2K(self.onsiter)
         h0 = np.zeros((norbc, norbc, ns), dtype=np.complex128)
@@ -1021,32 +968,11 @@ class SigmaFock(FLatStc):
         logger.info("Fock Self-energy Calculation Finish")
         # self.MakeDyn()
 
-    def _ensure_local_r_axis(self, matin: np.ndarray) -> np.ndarray:
-
-        if not self.node.parallel:
-            return np.array(matin, dtype=np.complex128, copy=True)
-
-        rank = self.node["commk"].Get_rank()
-        nr_local = len(self.node["rloc2glob"][rank])
-        nr_global = len(self.crystal.kpoint)
-        nr_in = matin.shape[-1]
-
-        if nr_in == nr_local:
-            return np.array(matin, dtype=np.complex128, copy=True)
-
-        if nr_in == nr_global:
-            return self._slice_local_kr(np.array(matin, dtype=np.complex128, copy=True), "rloc2glob")
-
-        raise ValueError(
-            f"Unexpected real-space axis length {nr_in}; expected local {nr_local} "
-            f"or global {nr_global}."
-        )
-
     def Cal(self):
 
         # g0rt = self.green.glatrt
-        occr = self._ensure_local_r_axis(self.occr)
-        vbare = self._ensure_local_r_axis(self.vbare)
+        occr = self.node.slice_kr(np.array(self.occr, dtype=np.complex128, copy=True), -1, "r")
+        vbare = self.node.slice_kr(np.array(self.vbare, dtype=np.complex128, copy=True), -1, "r")
         # vr = self.vbare.Double2Quad(self.vbare.r)
 
         norbc = len(self.crystal.find)
@@ -1151,60 +1077,6 @@ class Hamiltonian(FLatStc):
         self.SearchMu()
         logger.info("Hamiltonian with Self-energy Calculation Finish")
 
-    def _nk_global(self) -> int:
-
-        return len(self.crystal.kpoint)
-
-    def _nk_local(self, matk: np.ndarray = None) -> int:
-
-        if matk is not None:
-            return matk.shape[3]
-
-        if not self.node.parallel:
-            return self._nk_global()
-
-        rank = self.node["commk"].Get_rank()
-        return len(self.node["kloc2glob"][rank])
-
-    def _allreduce_scalar(self, value: float, op=None) -> float:
-
-        if not self.node.parallel:
-            return value
-
-        return self.node["commk"].allreduce(value, op=op)
-
-    def _allreduce_array(self, matin: np.ndarray) -> np.ndarray:
-
-        if not self.node.parallel:
-            return np.array(matin, dtype=np.complex128, copy=True)
-
-        from mpi4py import MPI
-
-        commk = self.node["commk"]
-        matloc = np.ascontiguousarray(matin, dtype=np.complex128)
-        matout = np.zeros_like(matloc)
-        commk.Allreduce(matloc, matout, op=MPI.SUM)
-
-        return matout
-
-    def _gather_hkmu0(self):
-        if not self.node.parallel:
-            return self.hkmu0, self.zmat
-
-        commk = self.node["commk"]
-        indices = self._kr_global_indices("kloc2glob", self.hkmu0.shape[3])
-        gathered = commk.gather((indices, self.hkmu0, self.zmat), root=0)
-        if commk.Get_rank() != 0:
-            return None, None
-
-        shape = (*self.hkmu0.shape[:3], self._nk_global())
-        h = np.empty(shape, dtype=np.complex128, order="F")
-        z = np.empty_like(h)
-        for indices, hk, zk in gathered:
-            h[..., indices] = hk
-            z[..., indices] = zk
-        return h, z
-
     def CalMu0(self) -> np.ndarray:
 
         norb = len(self.crystal.find)
@@ -1250,7 +1122,7 @@ class Hamiltonian(FLatStc):
 
         norb = len(self.crystal.find)
         ns = self.crystal.ns
-        nk = self._nk_global()
+        nk = self.node.nk
         h, z = (self.hkmu0, self.zmat) if not self.node.parallel else self._hkmu0_on_root
         energy = self.Diagonalize(h - mu * z)
 
@@ -1264,7 +1136,7 @@ class Hamiltonian(FLatStc):
     def SearchMu(self):
 
         commk = self.node.commk
-        self._hkmu0_on_root = self._gather_hkmu0()
+        self._hkmu0_on_root = self.node.gather_kr((self.hkmu0, self.zmat), 3, "k")
         result = None
         if not self.node.parallel or commk.Get_rank() == 0:
             try:
@@ -1290,7 +1162,7 @@ class Hamiltonian(FLatStc):
         norb = len(self.crystal.find)
         ns = self.crystal.ns
         nrk = self.k.shape[3]
-        nk_global = self._nk_global()
+        nk_global = self.node.nk
 
         # energy = self.Diagonalize(self.hk)
 
@@ -1314,7 +1186,10 @@ class Hamiltonian(FLatStc):
 
             occ_local += occk[..., irk]
 
-        occ = self._allreduce_array(occ_local)
+        if self.node.parallel:
+            occ = self.node.allreduce_k(occ_local)
+        else:
+            occ = np.array(occ_local, dtype=np.complex128, copy=True)
         occ /= nk_global
 
         self.occ = occ
