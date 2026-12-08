@@ -742,7 +742,7 @@ class GreenBare(FLatDyn):
             dataset_name="g0kf",
             data=self.kf,
             nodedict=self.nodedict,
-            distributed_axes=[(3, "kloc2glob"), (4, "floc")],
+            distributed_axes=[(3, "k"), (4, "f")],
         )
 
         return None
@@ -982,7 +982,7 @@ class GreenInt(FLatDyn):
             dataset_name=fn,
             data=self.kf,
             nodedict=self.nodedict,
-            distributed_axes=[(3, "kloc2glob"), (4, "floc")],
+            distributed_axes=[(3, "k"), (4, "f")],
             scalar_datasets=scalar_datasets,
         )
 
@@ -1175,11 +1175,11 @@ class SigmaGWC(FLatDyn):
     def Save(self, fn: str, obj : np.ndarray = None):
         data = self.kf if obj is None else obj
 
-        distributed_axes = [(3, "kloc2glob")]
-        replicated_comm_keys = ["commfermion"]
+        distributed_axes = [(3, "k")]
+        replicated_comm_keys = ["f"]
 
         if data.ndim == 5:
-            distributed_axes.append((4, "floc"))
+            distributed_axes.append((4, "f"))
             replicated_comm_keys = None
         elif data.ndim != 4:
             raise ValueError(

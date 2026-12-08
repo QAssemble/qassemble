@@ -5,7 +5,7 @@ Serial implementation without MPI dependencies.
 import numpy as np
 from scipy.linalg import solve
 from typing import Tuple, Optional
-from .MPIManager import MPIFunction
+from .MPIManager import Node
 
 ArrayLike = np.ndarray
 
@@ -615,7 +615,7 @@ class FourierMPI:
     - Imaginary-time (τ) and Matsubara frequency (iω_n or iν_n) representations
     - k-space and real-space representations
     
-    All methods now run serially without MPI.
+    Lattice k-space and real-space transforms use the Node FFT decomposition.
     """
     
     @staticmethod
@@ -1239,154 +1239,122 @@ class FourierMPI:
         
     #     return fout
     @staticmethod
-    def FLatStcK2R(fin : np.ndarray, nodedict : dict) -> np.ndarray:
+    def FLatStcK2R(fin : np.ndarray, node: Node) -> np.ndarray:
 
         norb, _, ns, _ = fin.shape
-        commk = nodedict['commk']
-        rank = commk.Get_rank()
-        nr = len(nodedict['rloc'][rank])
+        nr = node.nr_local
         fout = np.zeros((norb, norb, ns, nr), dtype=np.complex128, order='F')
-        rkgrid = nodedict['grid']
-        (nx, ny, nz) = nodedict['localshaper'][rank]
-        tempmat = np.zeros((nx, ny, nz), dtype=np.complex128, order='F')
-        fft = nodedict['fft']
-    
-        mf = MPIFunction()
+        fft = node.fft
         for js in range(ns):
             for jorb in range(norb):
                 for iorb in range(norb):
-                    tempval = mf.KRIdx2Vec(rank, fin[iorb, jorb, js, :], nodedict['kloc'], nodedict['localshapek'])
+                    tempval = node.to_box(fin[iorb, jorb, js, :], "k")
                     tempmat = fft.Backward(tempval)
-                    tempmat = tempmat*1/(rkgrid[0]*rkgrid[1]*rkgrid[2])
+                    tempmat = tempmat*1/node.nk
 
-                    fout[iorb, jorb, js, :] = mf.KRVec2Idx(rank, tempmat, nodedict['rloc'])
+                    fout[iorb, jorb, js, :] = node.from_box(tempmat)
 
         return fout
     
     @staticmethod
-    def FLatDynK2R(fin : np.ndarray, nodedict : dict) -> np.ndarray:
+    def FLatDynK2R(fin : np.ndarray, node: Node) -> np.ndarray:
 
         norb, _, ns, _, nfreq = fin.shape
-        commk = nodedict['commk']
-        rank = commk.Get_rank()
-        nr = len(nodedict['rloc'][rank])
+        nr = node.nr_local
         fout = np.zeros((norb, norb, ns, nr, nfreq), dtype=np.complex128, order='F')
 
         for ifreq in range(nfreq):
-            fout[..., ifreq] = FourierMPI.FLatStcK2R(fin[..., ifreq], nodedict)
+            fout[..., ifreq] = FourierMPI.FLatStcK2R(fin[..., ifreq], node)
         
         return fout
     
     @staticmethod
-    def FLatStcR2K(fin : np.ndarray, nodedict : dict) -> np.ndarray:
+    def FLatStcR2K(fin : np.ndarray, node: Node) -> np.ndarray:
 
         norb, _, ns, _ = fin.shape
-        commk = nodedict['commk']
-        rank = commk.Get_rank()
-        nk = len(nodedict['kloc'][rank])
+        nk = node.nk_local
         fout = np.zeros((norb, norb, ns, nk), dtype=np.complex128, order='F')
-        (nkx, nky, nkz) = nodedict['localshapek'][rank]
-        tempmat = np.zeros((nkx, nky, nkz), dtype=np.complex128, order='F')
-        fft = nodedict['fft']
-
-        mf = MPIFunction()
+        fft = node.fft
         for js in range(ns):
             for jorb in range(norb):
                 for iorb in range(norb):
-                    tempval = mf.KRIdx2Vec(rank, fin[iorb, jorb, js, :], nodedict['rloc'], nodedict['localshaper'])
+                    tempval = node.to_box(fin[iorb, jorb, js, :], "r")
                     tempmat = fft.Forward(tempval)
-                    fout[iorb, jorb, js, :] = mf.KRVec2Idx(rank, tempmat, nodedict['kloc'])
+                    fout[iorb, jorb, js, :] = node.from_box(tempmat)
         
         return fout
     
     @staticmethod
-    def FLatDynR2K(fin : np.ndarray, nodedict : dict) -> np.ndarray:
+    def FLatDynR2K(fin : np.ndarray, node: Node) -> np.ndarray:
 
         norb, _, ns, _, nfreq = fin.shape
-        commk = nodedict['commk']
-        rank = commk.Get_rank()
-        nk = len(nodedict['kloc'][rank])
+        nk = node.nk_local
         fout = np.zeros((norb, norb, ns, nk, nfreq), dtype=np.complex128, order='F')
 
         for ifreq in range(nfreq):
-            fout[..., ifreq] = FourierMPI.FLatStcR2K(fin[..., ifreq], nodedict)
+            fout[..., ifreq] = FourierMPI.FLatStcR2K(fin[..., ifreq], node)
         
         return fout
     
     @staticmethod
-    def BLatStcK2R(fin : np.ndarray, nodedict : dict) -> np.ndarray:
+    def BLatStcK2R(fin : np.ndarray, node: Node) -> np.ndarray:
 
         norb, _, ns, _, _ = fin.shape
-        commk = nodedict['commk']
-        rank = commk.Get_rank()
-        nr = len(nodedict['rloc'][rank])
+        nr = node.nr_local
         fout = np.zeros((norb, norb, ns, ns, nr), dtype=np.complex128, order='F')
-        rkgrid = nodedict['grid']
-        (nx, ny, nz) = nodedict['localshaper'][rank]
-        tempmat = np.zeros((nx, ny, nz), dtype=np.complex128, order='F')
-        fft = nodedict['fft']
-        mf = MPIFunction()
+        fft = node.fft
 
         for ks in range(ns):
             for js in range(ns):
                 for jorb in range(norb):
                     for iorb in range(norb):
-                        tempval = mf.KRIdx2Vec(rank, fin[iorb, jorb, js, ks, :], nodedict['kloc'], nodedict['localshapek'])
+                        tempval = node.to_box(fin[iorb, jorb, js, ks, :], "k")
                         tempmat = fft.Backward(tempval)
-                        tempmat = tempmat*1/(rkgrid[0]*rkgrid[1]*rkgrid[2])
+                        tempmat = tempmat*1/node.nk
 
-                        fout[iorb, jorb, js, ks, :] = mf.KRVec2Idx(rank, tempmat, nodedict['rloc'])
+                        fout[iorb, jorb, js, ks, :] = node.from_box(tempmat)
 
         return fout
     
     @staticmethod
-    def BLatDynK2R(fin : np.ndarray, nodedict : dict) -> np.ndarray:
+    def BLatDynK2R(fin : np.ndarray, node: Node) -> np.ndarray:
 
         norb, _, ns, _, _, nfreq = fin.shape
-        commk = nodedict['commk']
-        rank = commk.Get_rank()
-        nr = len(nodedict['rloc'][rank])
+        nr = node.nr_local
         fout = np.zeros((norb, norb, ns, ns, nr, nfreq), dtype=np.complex128, order='F')
 
         for ifreq in range(nfreq):
-            fout[..., ifreq] = FourierMPI.BLatStcK2R(fin[..., ifreq], nodedict)
+            fout[..., ifreq] = FourierMPI.BLatStcK2R(fin[..., ifreq], node)
 
         return fout
     
     @staticmethod
-    def BLatStcR2K(fin : np.ndarray, nodedict : dict) -> np.ndarray:
+    def BLatStcR2K(fin : np.ndarray, node: Node) -> np.ndarray:
 
         norb, _, ns, _, _ = fin.shape
-        commk = nodedict['commk']
-        rank = commk.Get_rank()
-        nk = len(nodedict['kloc'][rank])
+        nk = node.nk_local
         fout = np.zeros((norb, norb, ns, ns, nk), dtype=np.complex128, order='F')
-        (nkx, nky, nkz) = nodedict['localshapek'][rank]
-        tempmat = np.zeros((nkx, nky, nkz), dtype=np.complex128, order='F')
-        fft = nodedict['fft']
-        mf = MPIFunction()
+        fft = node.fft
 
         for ks in range(ns):
             for js in range(ns):
                 for jorb in range(norb):
                     for iorb in range(norb):
-                        tempval = mf.KRIdx2Vec(rank, fin[iorb, jorb, js, ks, :], nodedict['rloc'], nodedict['localshaper'])
+                        tempval = node.to_box(fin[iorb, jorb, js, ks, :], "r")
                         tempmat = fft.Forward(tempval)
-                        fout[iorb, jorb, js, ks, :] = mf.KRVec2Idx(rank, tempmat, nodedict['kloc'])
+                        fout[iorb, jorb, js, ks, :] = node.from_box(tempmat)
 
         return fout
     
     @staticmethod
-    def BLatDynR2K(fin : np.ndarray, nodedict : dict) -> np.ndarray:
+    def BLatDynR2K(fin : np.ndarray, node: Node) -> np.ndarray:
 
         norb, _, ns, _, _, nfreq = fin.shape
-        commk = nodedict['commk']
-        rank = commk.Get_rank()
-        nk = len(nodedict['kloc'][rank])
+        nk = node.nk_local
         fout = np.zeros((norb, norb, ns, ns, nk, nfreq), dtype=np.complex128, order='F')
 
         for ifreq in range(nfreq):
-            fout[..., ifreq] = FourierMPI.BLatStcR2K(fin[..., ifreq], nodedict)
+            fout[..., ifreq] = FourierMPI.BLatStcR2K(fin[..., ifreq], node)
 
         return fout
     

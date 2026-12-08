@@ -3,6 +3,97 @@ from math import prod
 import numpy as np
 from .FFT import FFT
 
+class Node:
+    def __init__(self, grid, nfermion=None, nboson=None, comm=None, nprock=1, nprocf=1):
+        self.grid = tuple(grid)
+        self.nk = prod(self.grid)
+        # Stage 2 preserves the legacy MPI path for a one-rank launch.
+        self.parallel = comm is not None
+        self.world = self.commk = self.commf = self.commb = self.fft = None
+        self.fglob = self.bglob = self.flocal = self.blocal = None
+        self._nfermion, self._nboson = nfermion, nboson
+
+        if self.parallel:
+            size = comm.Get_size()
+            if nprock * nprocf != size:
+                raise ValueError(f"nprock*nprocf = {nprock*nprocf} must equal MPI world size {size}")
+            for kind, count in (("fermion", nfermion), ("boson", nboson)):
+                if count is None or count < nprocf:
+                    raise ValueError(f"{kind} node count {count} must be at least nprocf={nprocf}")
+
+            self.world = comm
+            f_group, k_group = divmod(comm.Get_rank(), nprock)
+            self.commk = comm.Split(color=f_group, key=k_group)
+            self.commf = self.commb = comm.Split(color=k_group, key=f_group)
+            self.fft = FFT(self.commk, self.grid)
+
+            self.kglob = self._global_indices(self.fft.slicef)
+            self.rglob = self._global_indices(self.fft.sliceb)
+            krank, frank = self.commk.Get_rank(), self.commf.Get_rank()
+            self.klocal, self.rlocal = self.kglob[krank], self.rglob[krank]
+            self.kshape, self.rshape = self.fft.localshapef[krank], self.fft.localshapeb[krank]
+            self.fglob = np.array_split(np.arange(nfermion, dtype=np.int64), nprocf)
+            self.bglob = np.array_split(np.arange(nboson, dtype=np.int64), nprocf)
+            self.flocal, self.blocal = self.fglob[frank], self.bglob[frank]
+        else:
+            self.klocal = self.rlocal = np.arange(self.nk, dtype=np.int64)
+            self.kglob = self.rglob = [self.klocal]
+            self.kshape = self.rshape = self.grid
+        self.nk_local, self.nr_local = len(self.klocal), len(self.rlocal)
+
+        if self.parallel:
+            self._legacy = {
+                "commk": self.commk,
+                "commfermion": self.commf,
+                "commboson": self.commb,
+                "kloc2glob": dict(enumerate(self.kglob)),
+                "rloc2glob": dict(enumerate(self.rglob)),
+                "floc": dict(enumerate(self.fglob)),
+                "bloc": dict(enumerate(self.bglob)),
+            }
+        else:
+            self._legacy = {}
+
+    @classmethod
+    def serial(cls, grid):
+        return cls(grid)
+
+    def _global_indices(self, boxes):
+        indices = []
+        for rank in range(self.commk.Get_size()):
+            coords = np.ix_(*(np.arange(start, stop, dtype=np.int64) for start, stop in boxes[rank]))
+            flat = np.ravel_multi_index(coords, self.grid, order="F")
+            indices.append(flat.ravel(order="F").astype(np.int64, copy=False))
+        return indices
+
+    def __getitem__(self, key):
+        return self._legacy[key]
+
+    def __contains__(self, key):
+        return key in self._legacy
+
+    def to_box(self, vector, space):
+        if not self.parallel:
+            return vector
+        shape, size = {"k": (self.kshape, self.nk_local), "r": (self.rshape, self.nr_local)}[space]
+        if vector.shape != (size,):
+            raise ValueError(f"rank {self.world.Get_rank()}: expected {space} vector of length {size}, got {vector.shape}")
+        return np.asarray(vector, dtype=np.complex128).reshape(shape, order="F")
+
+    def from_box(self, box):
+        if not self.parallel:
+            return box
+        return np.asarray(box, dtype=np.complex128).reshape(-1, order="F")
+
+    def shard(self, name):
+        return {
+            "k": (self.klocal, self.nk, self.commk),
+            "r": (self.rlocal, self.nk, self.commk),
+            "f": (self.flocal, self._nfermion, self.commf),
+            "b": (self.blocal, self._nboson, self.commb),
+        }[name]
+
+
 class MPIManager(object):
 
     def __init__(self, comm):
@@ -142,8 +233,8 @@ class MPIFunction():
     def KRGlobal2Local(self, kidx : int, klocal2global : dict):
 
         for key, val in klocal2global.items():
-            for key2, val2 in val.items():
-                if (kidx == val2):
+            for key2 in range(len(val)):
+                if kidx == val[key2]:
                     return [key, key2]
 
     def KRLocal2Global(self, klist : list, kloc : dict ):
@@ -166,16 +257,3 @@ class MPIFunction():
             return (0, 0, 0)
 
         return tuple(coords.min(axis=0))
-
-    def KRIdx2Vec(self, rank, matin : np.ndarray, kloc : dict, localshapef : dict) -> np.ndarray:
-        shape = localshapef[rank]
-        size = prod(shape)
-        if matin.shape != (size,):
-            raise ValueError(f"KRIdx2Vec rank {rank}: expected a vector of length {size}, got {matin.shape}")
-        return np.asarray(matin, dtype=np.complex128).reshape(shape, order='F')
-
-    def KRVec2Idx(self, rank, matin : np.ndarray, kloc : dict) -> np.ndarray:
-        size = len(kloc[rank])
-        if matin.ndim != 3 or matin.size != size:
-            raise ValueError(f"KRVec2Idx rank {rank}: expected a 3D box of size {size}, got {matin.shape}")
-        return np.asarray(matin, dtype=np.complex128).reshape(-1, order='F')

@@ -9,14 +9,9 @@ from typing import Dict, List, Optional, Set, Tuple
 import h5py
 import numpy as np
 
-logger = logging.getLogger("QAssemble")
+from .MPIManager import Node
 
-_LOC_KEY_TO_COMM_KEY = {
-    "kloc2glob": "commk",
-    "rloc2glob": "commk",
-    "floc": "commfermion",
-    "bloc": "commboson",
-}
+logger = logging.getLogger("QAssemble")
 
 LEGACY_CLASS_GROUPS = {
     "NIHamiltonian": "H0",
@@ -70,26 +65,6 @@ def load_saved_dataset(
         return np.asarray(file[group][subgroup][dataset_name][()])
 
 
-def _world_comm():
-    from mpi4py import MPI
-
-    return MPI.COMM_WORLD
-
-
-def _global_size_from_loc_dict(loc_dict: dict) -> int:
-    max_idx = -1
-    for rank_map in loc_dict.values():
-        for global_idx in rank_map.values():
-            max_idx = max(max_idx, int(global_idx))
-
-    return max_idx + 1
-
-
-def _local_indices(loc_dict: dict, comm_rank: int) -> List[int]:
-    rank_map = loc_dict[comm_rank]
-    return [int(rank_map[i]) for i in range(len(rank_map))]
-
-
 def _stage_dir(hdf5file: str, group: str, subgroup: str, dataset_name: str) -> str:
     abspath = os.path.abspath(hdf5file)
     digest = hashlib.sha1(
@@ -108,16 +83,9 @@ def _stage_dir(hdf5file: str, group: str, subgroup: str, dataset_name: str) -> s
     return os.path.join(os.path.dirname(abspath), ".staged_hdf5", folder)
 
 
-def _owner_for_replicated_comms(nodedict: dict, replicated_comm_keys: Set[str]) -> bool:
-    if not replicated_comm_keys:
-        return True
-
-    return all(nodedict[comm_key].Get_rank() == 0 for comm_key in replicated_comm_keys)
-
-
 def _build_shard_metadata(
     data: np.ndarray,
-    nodedict: dict,
+    nodedict: Node,
     distributed_axes: Optional[List[Tuple[int, str]]],
     replicated_comm_keys: Optional[List[str]],
     world_rank: int,
@@ -127,16 +95,13 @@ def _build_shard_metadata(
     replicated = set(replicated_comm_keys or [])
 
     for axis, loc_key in distributed_axes or []:
-        if loc_key not in _LOC_KEY_TO_COMM_KEY:
+        if loc_key not in ("k", "r", "f", "b"):
             raise ValueError(f"Unsupported distributed axis key '{loc_key}'.")
 
-        comm_key = _LOC_KEY_TO_COMM_KEY[loc_key]
-        loc_dict = nodedict[loc_key]
-        comm = nodedict[comm_key]
+        comm_key = "k" if loc_key == "r" else loc_key
+        indices, global_size, comm = nodedict.shard(loc_key)
         comm_rank = comm.Get_rank()
-        indices = _local_indices(loc_dict, comm_rank)
         local_size = len(indices)
-        global_size = _global_size_from_loc_dict(loc_dict)
         axis_size = int(data.shape[axis])
 
         axis_meta = {
@@ -154,7 +119,7 @@ def _build_shard_metadata(
 
         if axis_size == local_size:
             axis_meta["mode"] = "local"
-            axis_meta["indices"] = indices
+            axis_meta["indices"] = indices.tolist()
         elif axis_size == global_size:
             axis_meta["mode"] = "global"
             replicated.add(comm_key)
@@ -166,10 +131,13 @@ def _build_shard_metadata(
 
         axes.append(axis_meta)
 
-    if not axes and not replicated:
+    replica_ranks = {
+        comm_key: int(nodedict.shard(comm_key)[2].Get_rank()) for comm_key in sorted(replicated)
+    }
+    if not axes and not replica_ranks:
         owner = world_rank == 0
     else:
-        owner = _owner_for_replicated_comms(nodedict, replicated)
+        owner = all(rank == 0 for rank in replica_ranks.values())
 
     metadata = {
         "world_rank": int(world_rank),
@@ -178,9 +146,7 @@ def _build_shard_metadata(
         "local_shape": [int(size) for size in data.shape],
         "global_shape": global_shape,
         "axes": axes,
-        "replicated_comm_ranks": {
-            comm_key: int(nodedict[comm_key].Get_rank()) for comm_key in sorted(replicated)
-        },
+        "replicated_comm_ranks": replica_ranks,
     }
 
     return metadata, replicated
@@ -260,7 +226,7 @@ def save_distributed_dataset(
     subgroup: str,
     dataset_name: str,
     data: np.ndarray,
-    nodedict: Optional[dict] = None,
+    nodedict: Optional[Node] = None,
     distributed_axes: Optional[List[Tuple[int, str]]] = None,
     replicated_comm_keys: Optional[List[str]] = None,
     scalar_datasets: Optional[dict] = None,
@@ -271,7 +237,7 @@ def save_distributed_dataset(
         _write_dataset(hdf5file, group, subgroup, dataset_name, array, scalar_datasets)
         return
 
-    world = _world_comm()
+    world = nodedict.world
     world_rank = world.Get_rank()
 
     stage_dir = _stage_dir(hdf5file, group, subgroup, dataset_name)

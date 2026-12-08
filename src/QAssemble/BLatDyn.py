@@ -866,7 +866,7 @@ class PolLat(BLatDyn):
             dataset_name=fn,
             data=self.kf,
             nodedict=self.nodedict,
-            distributed_axes=[(4, "kloc2glob"), (5, "bloc")],
+            distributed_axes=[(4, "k"), (5, "b")],
         )
 
         return None
@@ -1021,7 +1021,7 @@ class WLat(BLatDyn):
             dataset_name=fn,
             data=self.kf,
             nodedict=self.nodedict,
-            distributed_axes=[(4, "kloc2glob"), (5, "bloc")],
+            distributed_axes=[(4, "k"), (5, "b")],
         )
 
         return None

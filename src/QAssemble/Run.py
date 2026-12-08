@@ -12,7 +12,7 @@ import mpi4py
 from mpi4py import MPI
 from .CorrelationFunction import CorrelationFunction
 from .utility.DLR import DLR
-from .utility.MPIManager import MPIManager
+from .utility.MPIManager import Node
 
 logger = logging.getLogger("QAssemble")
 
@@ -146,7 +146,6 @@ class Run:
         self.control = {}
         self.func = None
         self.input_file = input_file
-        self.mpimanager = None
         self.comm = None
         self.rank = 0
         self.size = 1
@@ -576,18 +575,16 @@ class Run:
             f"Parallel calculation start with {nprock} k-point processors and {nprocf} fermion processors"
         )
 
-        self.mpimanager = MPIManager(comm)
         kgrid = cry["KGrid"]
-        nk = kgrid[0] * kgrid[1] * kgrid[2]
         dlr = DLR(control["ft"])
         nfermion = len(dlr.omega)
         nboson = len(dlr.nu)
 
-        return self.mpimanager.Query(
-            nk=nk,
+        return Node(
+            grid=kgrid,
             nfermion=nfermion,
             nboson=nboson,
-            shape=kgrid,
+            comm=comm,
             nprock=nprock,
             nprocf=nprocf,
         )

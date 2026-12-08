@@ -515,8 +515,8 @@ class VBare(BLatStc):
             dataset_name="vk",
             data=self.k,
             nodedict=self.nodedict,
-            distributed_axes=[(4, "kloc2glob")],
-            replicated_comm_keys=["commboson"],
+            distributed_axes=[(4, "k")],
+            replicated_comm_keys=["b"],
         )
 
         return None

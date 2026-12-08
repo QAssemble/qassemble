@@ -713,8 +713,8 @@ class NIHamiltonian(FLatStc):
             dataset_name="h0k",
             data=self.k,
             nodedict=self.nodedict,
-            distributed_axes=[(3, "kloc2glob")],
-            replicated_comm_keys=["commfermion"],
+            distributed_axes=[(3, "k")],
+            replicated_comm_keys=["f"],
         )
 
         return None
@@ -994,8 +994,8 @@ class SigmaHartree(FLatStc):
             dataset_name=fn,
             data=self.k,
             nodedict=self.nodedict,
-            distributed_axes=[(3, "kloc2glob")],
-            replicated_comm_keys=["commfermion"],
+            distributed_axes=[(3, "k")],
+            replicated_comm_keys=["f"],
         )
 
         return None
@@ -1115,8 +1115,8 @@ class SigmaFock(FLatStc):
             dataset_name=fn,
             data=self.k,
             nodedict=self.nodedict,
-            distributed_axes=[(3, "kloc2glob")],
-            replicated_comm_keys=["commfermion"],
+            distributed_axes=[(3, "k")],
+            replicated_comm_keys=["f"],
         )
 
         return None
@@ -1355,8 +1355,8 @@ class Hamiltonian(FLatStc):
             dataset_name=fn,
             data=self.k,
             nodedict=self.nodedict,
-            distributed_axes=[(3, "kloc2glob")],
-            replicated_comm_keys=["commfermion"],
+            distributed_axes=[(3, "k")],
+            replicated_comm_keys=["f"],
             scalar_datasets=scalar_datasets,
         )
 
@@ -1514,8 +1514,8 @@ class ZFactor(FLatStc):
             dataset_name=fn,
             data=data,
             nodedict=self.nodedict,
-            distributed_axes=[(3, "kloc2glob")],
-            replicated_comm_keys=["commfermion"],
+            distributed_axes=[(3, "k")],
+            replicated_comm_keys=["f"],
         )
 
         return None
@@ -1586,8 +1586,8 @@ class SigmaStc(FLatStc):
             dataset_name=fn,
             data=data,
             nodedict=self.nodedict,
-            distributed_axes=[(3, "kloc2glob")],
-            replicated_comm_keys=["commfermion"],
+            distributed_axes=[(3, "k")],
+            replicated_comm_keys=["f"],
         )
 
         return None
