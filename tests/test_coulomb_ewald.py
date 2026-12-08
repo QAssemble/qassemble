@@ -1,14 +1,13 @@
 """Regression tests for the Ewald kernel and the n0 Hartree reference."""
 
-from inspect import signature
-
 import numpy as np
 import pytest
 
 from QAssemble import Crystal
 from QAssemble.BLatStc import V
 from QAssemble.CorrelationFunction import CorrelationFunction
-from QAssemble.FLatStc import H, H0, SigH
+from QAssemble.FLatStc import H, H0, SigF, SigH
+from QAssemble.utility.Mixing import Mixing
 from test_coulomb_kernel_convention import _graphene, _vloc_option
 
 
@@ -124,32 +123,73 @@ def test_t6_explicit_ewald_off_is_bitwise_identical_to_default():
         assert actual.tobytes() == expected.tobytes(), name
 
 
-def test_t7_unseeded_first_hartree_step_vanishes_at_reference(tmp_path):
+@pytest.fixture
+def graphene_hf_case(tmp_path):
     graphene = _graphene()
     cry = _two_site_input(graphene.avec, graphene.basisf, [2, 2, 1], coordinates="F")
-    crystal = Crystal(cry=cry)
-    hopping = {((0, 0), (1, 0)): {1.0: [[0, 0, 0]]}}
+    hopping = {((0, 0), (1, 0)): {1.0: [[0, 0, 0], [-1, 0, 0], [0, -1, 0]]}}
     onsite = {0: {(0, 0): -0.25, (1, 0): 0.25}}
     beta = 0.5
-    hk = H0(crystal, hopping=hopping, onsite=onsite).k
-    occ0 = H(crystal, h0=hk, beta=beta).occ
+    cf = CorrelationFunction(cry=cry, ft={"beta": beta, "cutoff": 20.0, "eps": 1e-10})
+    options = dict(
+        mix=0.1, hopping=hopping, onsite=onsite, loccoulomb=_vloc_option(),
+        ohnoyuka=True, q0=0.1, hdf5file=tmp_path / "hf.h5",
+    )
+    return cf, options
 
-    if "hartreeref" in signature(CorrelationFunction.HartreeFock).parameters:
-        cf = CorrelationFunction(cry=cry, ft={"beta": beta, "cutoff": 20.0, "eps": 1e-10})
-        cf.HartreeFock(
-            itermax=1, mix=1.0, hopping=hopping, onsite=onsite, loccoulomb=_vloc_option(),
-            ohnoyuka=True, ewald=True, q0=0.1, hartreeref="n0", hdf5file=tmp_path / "hf.h5",
-        )
-        v, sigh = cf.v, cf.sigh.k
+
+def test_p2_hf_disabled_matches_pre_p2_hk_bits(graphene_hf_case):
+    cf, options = graphene_hf_case
+    crystal, beta = cf.crystal, cf.dlr.beta
+    hk0 = H0(crystal, hopping=options["hopping"], onsite=options["onsite"]).k
+    v = V(crystal=crystal, orboption=options["loccoulomb"], ohnoyuka=True, q0=options["q0"])
+    hold = H(crystal, h0=hk0, beta=beta)
+    h_mixer, f_mixer = Mixing(), Mixing()
+    sigh = sigf = None
+
+    # Replay the pre-P2 branch on this backend to avoid pinning BLAS roundoff.
+    for iteration in range(1, 4):
+        new_h = SigH(crystal, occ=hold.occ, v=v.k).k
+        new_f = SigF(crystal, occr=hold.occr, v=v.r).k
+        sigh = h_mixer(iter=iteration, mix=options["mix"], Fnew=new_h, Fold=sigh)
+        sigf = f_mixer(iter=iteration, mix=options["mix"], Fnew=new_f, Fold=sigf)
+        hold = H(crystal, h0=hk0, beta=beta, sigh=sigh, sigf=sigf)
+
+    cf.HartreeFock(itermax=3, ewald=False, hartreeref=None, **options)
+
+    hk = cf.h.k
+    assert (hk.shape, hk.dtype) == (hold.k.shape, hold.k.dtype)
+    assert hk.tobytes() == hold.k.tobytes()
+
+
+def test_p2_hf_rejects_invalid_hartree_reference(graphene_hf_case):
+    cf, options = graphene_hf_case
+    with pytest.raises(ValueError):
+        cf.HartreeFock(itermax=1, hartreeref="bogus", **options)
+
+
+@pytest.mark.parametrize("asite", [False, True], ids=["unseeded", "seeded"])
+def test_t7_first_hartree_step_uses_unseeded_reference(graphene_hf_case, asite):
+    cf, options = graphene_hf_case
+    crystal, beta = cf.crystal, cf.dlr.beta
+    hopping, onsite = options["hopping"], options["onsite"]
+    hk0 = H0(crystal, hopping=hopping, onsite=onsite).k
+    occ0 = H(crystal, h0=hk0, beta=beta).occ
+
+    cf.HartreeFock(itermax=1, ewald=True, hartreeref="n0", asite=asite, **options)
+
+    v_hartree = cf.v.vhartree[..., None]
+    np.testing.assert_array_equal(cf.sigh.v, v_hartree)
+    if asite:
+        hk_seed = H0(crystal, hopping=hopping, onsite=onsite, asite=True).k
+        delta_occ = H(crystal, h0=hk_seed, beta=beta).occ - occ0
+        expected = SigH(crystal, occ=delta_occ, v=v_hartree).k
+        assert np.max(np.abs(expected)) > 1e-12
     else:
-        # Until P2 exposes HF routing, exercise H and SigH with the same reference.
-        v = _ewald(crystal)
-        occ = H(crystal, h0=hk, beta=beta).occ
-        sigh = SigH(crystal, occ=occ - occ0, v=v.vhartree[..., None]).k
-
-    unreferenced = SigH(crystal, occ=occ0, v=v.vhartree[..., None]).k
-    assert np.max(np.abs(unreferenced)) > 1e-12
-    np.testing.assert_allclose(sigh, 0, atol=1e-12, rtol=0, equal_nan=False)
+        unreferenced = SigH(crystal, occ=occ0, v=v_hartree).k
+        assert np.max(np.abs(unreferenced)) > 1e-12
+        expected = 0
+    np.testing.assert_allclose(cf.sigh.k, expected, atol=1e-12, rtol=0, equal_nan=False)
 
 
 def test_ewald_rejects_zero_screening():

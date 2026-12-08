@@ -154,6 +154,28 @@ def test_run_parses_ohno_yukawa_q0(tmp_path, options, q0):
     assert run.control["ham"]["coulomb"]["q0"] == q0
 
 
+@pytest.mark.parametrize(
+    "nonlocal_options, ewald, hartreeref",
+    [
+        ({"OhnoYukawa": True, "Ewald": True, "HartreeRef": "n0"}, True, "n0"),
+        ({"OhnoYukawa": True}, False, None),
+        ("None", False, None),
+    ],
+    ids=["explicit", "missing-keys", "not-a-dict"],
+)
+def test_run_parses_ewald_and_hartree_reference(tmp_path, nonlocal_options, ewald, hartreeref):
+    input_path = tmp_path / "qassemble.in"
+    sections = _input_sections(tmp_path / "run_smoke")
+    sections["Hamiltonian"]["TwoBody"]["NonLocal"] = nonlocal_options
+    input_path.write_text(repr(sections), encoding="utf-8")
+
+    run = Run(test=True, input_file=input_path)
+
+    coulomb = run.control["ham"]["coulomb"]
+    assert coulomb["ewald"] is ewald
+    assert coulomb["hartreeref"] == hartreeref
+
+
 def test_cli_passes_custom_input_file(monkeypatch, capsys):
     calls = []
 
