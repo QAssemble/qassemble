@@ -1344,9 +1344,10 @@ class PImp(BLocDyn):
         return None
 
     def Mixing(self, seed: np.ndarray = None) -> None:
+        control = self.control
         self.f = super().Mixing(
             iter=self.iteration,
-            mix=float(self.control["mix"]),
+            mix=float(control["mix_p"] if "mix_p" in control else control["mix"]),
             component=self.component,
             value=self.f,
             method=self.control["mixing_method"],
@@ -1733,7 +1734,7 @@ class BWeiss(BLocDyn):
             return None
         project_first = control.get("BWeissProjectFirst", False)
         method = control["mixing_method"]
-        mix = float(control["mix"])
+        mix = float(control["mix_u"] if "mix_u" in control else control["mix"])
         static_fit = getattr(self, "static_fit", False)
         self.projection_order = "project_then_mix" if project_first else "mix_then_project"
         previous_static = None

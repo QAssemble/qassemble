@@ -397,10 +397,15 @@ class CorrelationFunction(object):
         else:
             green.Save('gkf_ini', scf=False)
 
-        mix = self.control["run"]["mix"]
+        run = self.control["run"]
+        mix = run["mix"]
         min_iter = self.conv.min_iter
 
-        logger.info(f"[DMFT] mix={mix}, min_iter={min_iter}")
+        logger.info(
+            "[DMFT] mix=%s, mix_sigma=%s, mix_p=%s, mix_u=%s, min_iter=%s",
+            mix, run.get("mix_sigma", mix), run.get("mix_p", mix),
+            run.get("mix_u", mix), min_iter,
+        )
 
         if itermax <= min_iter:
             logger.warning(f"nscf={itermax} <= min_iter={min_iter}; delta convergence "
@@ -607,10 +612,15 @@ class CorrelationFunction(object):
         else:
             green.Save('gkf_ini', scf=False)
 
-        mix = self.control["run"]["mix"]
+        run = self.control["run"]
+        mix = run["mix"]
         min_iter = self.conv.min_iter
 
-        logger.info(f"[EDMFT] mix={mix}, min_iter={min_iter}")
+        logger.info(
+            "[EDMFT] mix=%s, mix_sigma=%s, mix_p=%s, mix_u=%s, min_iter=%s",
+            mix, run.get("mix_sigma", mix), run.get("mix_p", mix),
+            run.get("mix_u", mix), min_iter,
+        )
 
         if itermax <= min_iter:
             logger.warning(
@@ -1242,11 +1252,16 @@ class CorrelationFunction(object):
                                 if name in cache:
                                     del cache[name]
 
-        mix = self.control["run"]["mix"]
+        mix = run["mix"]
+        mix_sigma = float(run.get("mix_sigma", mix))
+        mix_p = float(run.get("mix_p", mix))
         mixing_method = self.control["run"]["mixing_method"]
         npulay = int(self.control["run"]["npulay"])
         min_iter = self.conv.min_iter
-        logger.info(f"[GW+EDMFT] mix={mix}, min_iter={min_iter}")
+        logger.info(
+            "[GW+EDMFT] mix=%s, mix_sigma=%s, mix_p=%s, mix_u=%s, min_iter=%s",
+            mix, mix_sigma, mix_p, run.get("mix_u", mix), min_iter,
+        )
         if itermax <= min_iter:
             logger.warning(
                 f"nscf={itermax} <= min_iter={min_iter}; convergence cannot "
@@ -1436,7 +1451,7 @@ class CorrelationFunction(object):
                 dc_f_raw = hf_loc_result.sigf.floc.copy()
                 hf_loc_result.sigf.floc = hf_loc_result.sigf.Mixing(
                     iter=iteration,
-                    mix=mix,
+                    mix=mix_sigma,
                     component="sigfdc",
                     value=hf_loc_result.sigf.floc,
                     method=mixing_method,
@@ -1451,7 +1466,7 @@ class CorrelationFunction(object):
                         gw_loc_result.siggwc.Save("siggwcloc.f")
                 gw_loc_result.siggwc.f = gw_loc_result.siggwc.Mixing(
                     iter=iteration,
-                    mix=mix,
+                    mix=mix_sigma,
                     component="siggwcdc",
                     value=gw_loc_result.siggwc.f,
                     method=mixing_method,
@@ -1459,7 +1474,7 @@ class CorrelationFunction(object):
                 )
                 gw_loc_result.pol.f = gw_loc_result.pol.Mixing(
                     iter=iteration,
-                    mix=mix,
+                    mix=mix_p,
                     component="pdc",
                     value=gw_loc_result.pol.f,
                     method=mixing_method,

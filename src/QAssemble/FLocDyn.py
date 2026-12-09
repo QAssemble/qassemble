@@ -1277,9 +1277,10 @@ class SigCImp(FLocDyn):
         return None
 
     def Mixing(self) -> None:
+        control = self.control
         self.f = super().Mixing(
             iter=self.iteration,
-            mix=float(self.control["mix"]),
+            mix=float(control["mix_sigma"] if "mix_sigma" in control else control["mix"]),
             component=self.component,
             value=self.f,
             method=self.control["mixing_method"],

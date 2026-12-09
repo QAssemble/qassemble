@@ -1,9 +1,13 @@
 import math
 import textwrap
 
+import h5py
 import pytest
 
 from QAssemble.Run import Run
+
+
+_MIX_ATTRS = ("mix_sigma", "mix_p", "mix_u")
 
 
 def _write_minimal_input(path, control_extra, *, method="dmft"):
@@ -247,11 +251,127 @@ def test_input_mixing_controls(monkeypatch, tmp_path):
 
     assert runner.control["run"]["mix"] == 0.1
     assert "mix_sig" not in runner.control["run"]
-    assert "mix_p" not in runner.control["run"]
+    assert runner.control["run"]["mix_sigma"] == 0.1
+    assert runner.control["run"]["mix_p"] == 0.1
+    assert runner.control["run"]["mix_u"] == runner.control["run"]["mix_p"]
     assert runner.control["run"]["MixingMethod"] == "linear"
     assert runner.control["run"]["NPulay"] == 7
     assert runner.control["run"]["mixing_method"] == "linear"
     assert runner.control["run"]["npulay"] == 7
+
+
+@pytest.mark.parametrize("control_extra, expected", [
+    ("", (0.1, 0.1, 0.1, 0.1)),
+    ("'Mix': 0.3,", (0.3, 0.1, 0.1, 0.1)),
+    ("'MixP': 0.4,", (0.1, 0.1, 0.4, 0.4)),
+    ("'Mix': 0.5, 'MixSigma': 0.2, 'MixP': 0.4, 'MixU': 1.0,", (0.5, 0.2, 0.4, 1.0)),
+    ("'MixSigma': '0.3', 'MixP': '0.3', 'MixU': '0.3',", (0.1, 0.3, 0.3, 0.3)),
+], ids=["defaults", "lattice-only", "u-follows-p", "overrides", "numeric-strings"])
+def test_input_split_mixing_ratios(monkeypatch, tmp_path, control_extra, expected):
+    monkeypatch.chdir(tmp_path)
+    _write_minimal_input(tmp_path / "input.ini", control_extra)
+    runner = object.__new__(Run)
+
+    runner.ReadInput()
+
+    run = runner.control["run"]
+    assert tuple(run[key] for key in ("mix", *_MIX_ATTRS)) == expected
+    with h5py.File(tmp_path / "calc.h5", "r") as handle:
+        assert tuple(handle["input"].attrs[key] for key in _MIX_ATTRS) == expected[1:]
+
+
+@pytest.mark.parametrize("key", ["MixSigma", "MixP", "MixU"])
+@pytest.mark.parametrize("value", ["abc", 0, 1.5, -0.1, None])
+def test_input_split_mixing_rejects_invalid_ratios(monkeypatch, tmp_path, key, value):
+    monkeypatch.chdir(tmp_path)
+    _write_minimal_input(tmp_path / "input.ini", f"'{key}': {value!r},")
+
+    with pytest.raises(ValueError, match=key):
+        object.__new__(Run).ReadInput()
+
+    assert not (tmp_path / "calc.h5").exists()
+
+
+@pytest.fixture
+def legacy_mixing_input(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    ini = tmp_path / "input.ini"
+    checkpoint = tmp_path / "calc.h5"
+
+    def create(method, extra):
+        runner = object.__new__(Run)
+        _write_minimal_input(ini, extra, method=method)
+        runner.ReadInput()
+        with h5py.File(checkpoint, "a") as handle:
+            for key in _MIX_ATTRS:
+                del handle["input"].attrs[key]
+        return runner, ini, checkpoint
+
+    return create
+
+
+@pytest.mark.parametrize("method", ["dmft", "edmft", "gw+edmft"])
+@pytest.mark.parametrize("mode", ["Auto", "Restart"])
+def test_legacy_restart_requires_matching_lattice_mix_and_backfills_attrs(legacy_mixing_input, method, mode):
+    runner, ini, checkpoint = legacy_mixing_input(method, "'Mix': 0.3,")
+    original = checkpoint.read_bytes()
+    restart = f"'Mix': 0.3, 'Mode': {mode!r},"
+    _write_minimal_input(ini, restart, method=method)
+
+    with pytest.raises(RuntimeError, match="Checkpoint mixing ratios differ"):
+        runner.ReadInput()
+    assert checkpoint.read_bytes() == original
+
+    _write_minimal_input(ini, restart + " 'MixSigma': 0.3, 'MixP': 0.3, 'MixU': 0.3,", method=method)
+    runner.ReadInput()
+
+    with h5py.File(checkpoint, "r") as handle:
+        assert tuple(handle["input"].attrs[key] for key in _MIX_ATTRS) == (0.3, 0.3, 0.3)
+
+
+def test_restart_compares_effective_mix_u_not_input_representation(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    ini = tmp_path / "input.ini"
+    checkpoint = tmp_path / "calc.h5"
+    rates = "'Mix': 0.4, 'MixSigma': 0.2, 'MixP': 0.4,"
+    _write_minimal_input(ini, rates + " 'MixU': 0.1,", method="gw+edmft")
+    runner = object.__new__(Run)
+    runner.ReadInput()
+    original = checkpoint.read_bytes()
+
+    restart = rates + " 'Mode': 'Restart',"
+    _write_minimal_input(ini, restart + " 'MixU': 0.10000000000000002,", method="gw+edmft")
+    with pytest.raises(RuntimeError, match="MixU: saved=0.1, requested=0.10000000000000002"):
+        runner.ReadInput()
+    assert checkpoint.read_bytes() == original
+
+    _write_minimal_input(ini, restart + " 'MixU': '0.1',", method="gw+edmft")
+    runner.ReadInput()
+    assert runner.control["run"]["mix_u"] == 0.1
+    assert checkpoint.read_bytes() == original
+
+
+@pytest.mark.parametrize("method, mode", [("hf", "Restart"), ("gw", "Auto")])
+def test_hf_gw_resume_does_not_validate_or_backfill_split_mix(legacy_mixing_input, method, mode):
+    runner, ini, checkpoint = legacy_mixing_input(method, "'Mix': 0.3,")
+    original = checkpoint.read_bytes()
+    _write_minimal_input(ini, f"'Mix': 0.3, 'Mode': {mode!r},", method=method)
+
+    runner.ReadInput()
+
+    assert checkpoint.read_bytes() == original
+
+
+def test_legacy_restart_does_not_backfill_attrs_if_other_input_changed(legacy_mixing_input):
+    runner, ini, checkpoint = legacy_mixing_input("dmft", "'NPulay': 7,")
+    original = checkpoint.read_bytes()
+    _write_minimal_input(ini, "'Mode': 'Restart', 'NPulay': 8,")
+
+    with pytest.raises(SystemExit):
+        runner.ReadInput()
+
+    assert checkpoint.read_bytes() == original
+
 
 def test_input_min_scf_defaults_to_five_for_pulay(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)

@@ -15,6 +15,7 @@ from .utility.DLR import DLR
 
 logger = logging.getLogger("QAssemble")
 _DEFAULT_NSCF = 100
+_SPLIT_MIX_KEYS = {"MixSigma": "mix_sigma", "MixP": "mix_p", "MixU": "mix_u"}
 
 
 class Run:
@@ -111,9 +112,23 @@ class Run:
         if project_first and str(mixing_method).lower() != "linear":
             raise ValueError("BWeissProjectFirst requires MixingMethod='linear'")
 
-        # if control["run"}]
-        if os.path.exists(control["run"]["fn"] + ".h5"):
-            with h5py.File(control["run"]["fn"] + ".h5", "r") as file:
+        mix_rates = {}
+        for input_key, run_key in _SPLIT_MIX_KEYS.items():
+            default = mix_rates["mix_p"] if input_key == "MixU" else 0.1
+            message = f"{input_key} must satisfy 0 < x <= 1"
+            try:
+                value = float(ini.get(input_key, default))
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ValueError(message) from exc
+            if not 0 < value <= 1:
+                raise ValueError(message)
+            mix_rates[run_key] = value
+        control["run"].update(mix_rates)
+
+        hdf5file = control["run"]["fn"] + ".h5"
+        if os.path.exists(hdf5file):
+            missing_mix = {}
+            with h5py.File(hdf5file, "r") as file:
                 # The correlation-function constructor writes the init group.
                 if (control["run"]["method"] == "gw+edmft"
                         and control["run"]["mode"] in ("Auto", "Restart")
@@ -125,20 +140,37 @@ class Run:
                             f"saved {saved_bweiss!r}, requested {initial_bweiss!r}. "
                             "Use FromScratch with a new Prefix."
                         )
-                d1 = self.Hdf52Dict(file["input"])
+                input_group = file["input"]
+                d1 = self.Hdf52Dict(input_group)
+                if (control["run"]["method"] in ("dmft", "edmft", "gw+edmft")
+                        and control["run"]["mode"] in ("Auto", "Restart")):
+                    legacy_mix = d1.get("Control", {}).get("Mix", 0.1)
+                    attrs = input_group.attrs
+                    saved_mix = {key: float(attrs.get(key, legacy_mix)) for key in mix_rates}
+                    if saved_mix != mix_rates:
+                        details = ", ".join(
+                            f"{name}: saved={saved_mix[key]}, requested={mix_rates[key]}"
+                            for name, key in _SPLIT_MIX_KEYS.items()
+                        )
+                        raise RuntimeError(
+                            f"Checkpoint mixing ratios differ ({details}). "
+                            "Set MixSigma/MixP/MixU explicitly to the saved values "
+                            "or use FromScratch with a new Prefix."
+                        )
+                    missing_mix = {key: value for key, value in mix_rates.items() if key not in attrs}
             logger.info(self.CheckInput(d1=d1, d2=loc))
             testloc = self.ChangeInput(copy.deepcopy(loc))
-            if self.CheckInput(d1=d1, d2=testloc):
-                pass
-            else:
+            if not self.CheckInput(d1=d1, d2=testloc):
                 logger.error("Please change the prefix of hdf5 file")
                 sys.exit()
+            if missing_mix:
+                with h5py.File(hdf5file, "a") as file:
+                    file["input"].attrs.update(missing_mix)
         else:
-            file = h5py.File(control["run"]["fn"] + ".h5", "w")
-            group = file.create_group("input")
-            self.Dict2Hdf5(loc, group)
-            file.close()
-        # file.close()
+            with h5py.File(hdf5file, "w") as file:
+                group = file.create_group("input")
+                self.Dict2Hdf5(loc, group)
+                group.attrs.update(mix_rates)
 
         inicrystal["name"] = "Crystal"
         ham["name"] = "Hamiltonian"
@@ -438,7 +470,8 @@ class Run:
         requested = d2.get("Control", {})
         method = requested.get("Method")
         restarting = requested.get("Mode") in ("Auto", "Restart")
-        local_restart = method in ("dmft", "edmft") and restarting
+        mix_restart = method in ("dmft", "edmft", "gw+edmft") and restarting
+        local_restart = mix_restart and method != "gw+edmft"
         if local_restart:
             saved = d1.get("Control", {})
             if saved.get("Method") != method:
@@ -459,6 +492,9 @@ class Run:
                 ):
                     continue
                 elif local_restart and key == "Control" and key2 == "NSCF":
+                    continue
+                elif mix_restart and key == "Control" and key2 in _SPLIT_MIX_KEYS:
+                    # ReadInput already compared the effective ratios.
                     continue
                 elif (method == "gw+edmft" and restarting and key == "Control"
                       and key2 == "GWEDMFTInitialBWeiss"):

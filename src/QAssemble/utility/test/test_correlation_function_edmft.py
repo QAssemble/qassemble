@@ -1045,6 +1045,31 @@ def test_gwedmft_composes_gw_dc_and_impurity_without_quantity_dicts(monkeypatch,
     assert not any(name.endswith("_by_key") for name in vars(corr))
 
 
+def test_gwedmft_routes_separate_ratios_to_dc_and_keeps_lattice_mix(monkeypatch, tmp_path):
+    stack = _install_fake_edmft_stack(monkeypatch)
+    corr = _edmft_correlation_object(
+        stack.cf_mod, tmp_path, nscf=2, conv=_FakeConvergence(converge_after=2),
+    )
+    corr.control["run"].update(mix=0.5, mix_sigma=0.25, mix_p=0.375, mix_u=0.75)
+
+    corr.GWEDMFT()
+
+    assert len(stack.HFLoc.instances) == len(stack.GWLoc.instances) == 2
+    for iteration in (1, 2):
+        hf_dc = stack.HFLoc.instances[iteration - 1].result
+        gw_dc = stack.GWLoc.instances[iteration - 1].result
+        for obj, component, alpha in (
+            (hf_dc.sigf, "sigfdc", 0.25),
+            (gw_dc.siggwc, "siggwcdc", 0.25),
+            (gw_dc.pol, "pdc", 0.375),
+        ):
+            (call,) = obj.mixing_calls
+            assert (call["iter"], call["component"], call["mix"]) == (iteration, component, alpha)
+        for method in (stack.HF, stack.GW):
+            lattice = method.instances[iteration]
+            assert (lattice.kwargs["iteration"], lattice.kwargs["mix"]) == (iteration, 0.5)
+
+
 def test_gwedmft_consistent_seed_rebuilds_pre_run_w_from_hf_green(
     monkeypatch, tmp_path
 ):

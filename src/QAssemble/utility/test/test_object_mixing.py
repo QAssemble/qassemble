@@ -392,6 +392,42 @@ def test_bweiss_mixing_mixes_reprojects_and_rebuilds_derived(monkeypatch, tmp_pa
         np.testing.assert_allclose(handle["calc/BWeiss/bweiss_brd_prev.1"][()], [5.5])
 
 
+@pytest.mark.parametrize("cls, field, expected", [
+    (SigHImp, "h", 4.0),
+    (SigFImp, "s", 4.0),
+    (SigCImp, "f", 4.0),
+    (PImp, "f", 5.0),
+    (BWeiss, "cf", 8.0),
+], ids=["sig-h", "sig-f", "sig-c", "pimp", "bweiss"])
+@pytest.mark.parametrize("with_lattice_mix", [True, False], ids=["with-mix", "without-mix"])
+def test_impurity_components_use_separate_linear_ratios(tmp_path, cls, field, expected, with_lattice_mix):
+    path = tmp_path / "mix.h5"
+    obj = object.__new__(cls)
+    _seed_common(obj, path)
+    obj.control.update(method="dmft", mix_sigma=0.25, mix_p=0.375, mix_u=0.75)
+    if not with_lattice_mix:
+        del obj.control["mix"]
+    obj.dlr = _FakeDLR()
+    obj.F2T = lambda value: value.copy()
+    if cls is BWeiss:
+        obj.subgroup = "BWeiss"
+        obj.vloc = SimpleNamespace(vproj={"1": np.asarray(0.0)})
+        obj._ProjectBath = lambda value: value.copy()
+        obj._RebuildBath = lambda: None
+
+    for iteration, raw in enumerate((2.0, 10.0), start=1):
+        obj.iteration = iteration
+        setattr(obj, field, np.asarray([raw], dtype=np.complex128))
+        if cls is BWeiss:
+            obj.Mixing(obj.control)
+        else:
+            obj.Mixing()
+        np.testing.assert_array_equal(getattr(obj, field), [raw if iteration == 1 else expected])
+
+    with h5py.File(path, "r") as handle:
+        np.testing.assert_array_equal(handle[f"calc/Mixing/1/{obj.component}/last.2"][()], [expected])
+
+
 def test_bweiss_mixing_skips_static_bath(tmp_path):
     path = tmp_path / "mix.h5"
     obj = object.__new__(BWeiss)

@@ -222,11 +222,15 @@ def test_bweiss_mix_project_save_roundtrip(monkeypatch, tmp_path, static_fit):
 
 
 @pytest.mark.parametrize('static_fit', [False, True])
-def test_bweiss_project_then_mix_roundtrip(monkeypatch, tmp_path, static_fit):
+@pytest.mark.parametrize('mix_u', [None, 0.25], ids=['legacy-control', 'mix-u'])
+def test_bweiss_project_then_mix_roundtrip(monkeypatch, tmp_path, static_fit, mix_u):
     dlr, crystal, projector = fixtures()
     v = np.full((1, 1, 1, 1), 4.0)
     path = str(tmp_path / 'project_first.h5')
     control = dict(BWeissProjectFirst=True, mix=0.5, mixing_method='linear', npulay=5)
+    if mix_u is not None:
+        control['mix_u'] = mix_u
+    alpha = 0.5 if mix_u is None else mix_u
     calls = []
     project = BWeiss.CausalProjection
 
@@ -263,10 +267,10 @@ def test_bweiss_project_then_mix_roundtrip(monkeypatch, tmp_path, static_fit):
             np.testing.assert_array_equal(kwargs['fallback_matrix'], previous_cf)
             if static_fit:
                 np.testing.assert_array_equal(kwargs['fallback_static'], previous_static)
-        expected_cf = projected if iteration == 1 else 0.5 * (projected + previous_cf)
+        expected_cf = projected if iteration == 1 else alpha * projected + (1 - alpha) * previous_cf
         if static_fit:
             expected_static = (projected_static if iteration == 1
-                               else 0.5 * (projected_static + previous_static))
+                               else alpha * projected_static + (1 - alpha) * previous_static)
             np.testing.assert_array_equal(bath.cstatic, expected_static)
             np.testing.assert_allclose(bath.ct, bath.F2T(expected_cf - expected_static[..., None]))
         np.testing.assert_array_equal(bath.cf, expected_cf)

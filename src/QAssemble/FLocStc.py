@@ -563,9 +563,10 @@ class SigHImp(FLocStc):
         return None
 
     def Mixing(self) -> None:
+        control = self.control
         self.h = super().Mixing(
             iter=self.iteration,
-            mix=float(self.control["mix"]),
+            mix=float(control["mix_sigma"] if "mix_sigma" in control else control["mix"]),
             component=self.component,
             value=self.h,
             method=self.control["mixing_method"],
@@ -721,9 +722,10 @@ class SigFImp(FLocStc):
                 and self.control.get("method") not in ("dmft", "edmft")):
             self.Cal()
         else:
+            control = self.control
             self.s = super().Mixing(
                 iter=self.iteration,
-                mix=float(self.control["mix"]),
+                mix=float(control["mix_sigma"] if "mix_sigma" in control else control["mix"]),
                 component=self.component,
                 value=self.s,
                 method=self.control["mixing_method"],

@@ -209,7 +209,10 @@ QAssemble/
 | `Control` | `Mode` | `"FromScratch"` or `"Restart"` |
 | `Control` | `Prefix` | Output HDF5 filename prefix |
 | `Control` | `NSCF` | Max SCF iterations |
-| `Control` | `Mix` | Mixing parameter for self-consistency |
+| `Control` | `Mix` | Lattice self-consistency mixing. A value of `1.0` disables mixing for both linear and Pulay. |
+| `Control` | `MixSigma` | Impurity self-energy and GW+EDMFT self-energy double-counting mixing, in (0, 1]. Default `0.1`. A value of `1.0` disables mixing for both linear and Pulay. |
+| `Control` | `MixP` | Impurity polarization and GW+EDMFT polarization double-counting mixing, in (0, 1]. Default `0.1`. A value of `1.0` disables mixing for both linear and Pulay. |
+| `Control` | `MixU` | Bosonic Weiss-field mixing, including its static correction with `BWeissProjectFirst`, in (0, 1]. Default `MixP`. A value of `1.0` disables mixing for both linear and Pulay. |
 | `Control` | `T` | Temperature in Kelvin |
 | `Control` | `MatsubaraCutOff` | Energy cutoff; both DLR bandwidths use `Lambda = beta * MatsubaraCutOff` |
 | `Control` | `GreenCutoff` | CTQMC Green's-function measurement cutoff in eV; default `MatsubaraCutOff / 100`; finite, positive, in `[pi / beta, MatsubaraCutOff]` |

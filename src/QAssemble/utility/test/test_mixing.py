@@ -124,7 +124,8 @@ def test_hdf5_linear_mixing_restarts_from_last(tmp_path):
         assert list(handle["calc/Mixing/global/a/input_history"].keys()) == []
 
 
-def test_hdf5_pulay_uses_persisted_history_and_layout(tmp_path):
+@pytest.mark.parametrize("mix", [0.5, 1.0], ids=["pulay", "passthrough"])
+def test_hdf5_pulay_uses_persisted_history_and_layout(tmp_path, mix):
     path = tmp_path / "mix.h5"
 
     _mix_component(
@@ -132,6 +133,7 @@ def test_hdf5_pulay_uses_persisted_history_and_layout(tmp_path):
         method="pulay",
         npulay=2,
         iter=1,
+        mix=mix,
         value=np.asarray([0.0, 0.0]),
     )
     _mix_component(
@@ -139,27 +141,35 @@ def test_hdf5_pulay_uses_persisted_history_and_layout(tmp_path):
         method="pulay",
         npulay=2,
         iter=2,
+        mix=mix,
         value=np.asarray([1.0, 0.0]),
     )
+    fresh = np.asarray([mix, 1.0])
     mixed = _mix_component(
         path,
         method="pulay",
         npulay=2,
         iter=3,
-        value=np.asarray([0.5, 1.0]),
+        mix=mix,
+        value=fresh,
     )
 
-    np.testing.assert_allclose(mixed, [0.5, 0.25])
+    if mix == 1.0:
+        np.testing.assert_array_equal(mixed, fresh)
+    else:
+        np.testing.assert_allclose(mixed, [0.5, 0.25])
 
     with h5py.File(path, "r") as handle:
         comp = handle["calc/Mixing/global/x"]
-        np.testing.assert_allclose(comp["last"][()], [0.5, 0.25])
+        np.testing.assert_array_equal(comp["last"][()], mixed)
         assert comp.attrs["method"] == "pulay"
         assert comp.attrs["npulay"] == 2
         assert comp.attrs["num_history"] == 2
         assert comp.attrs["next_slot"] == 0
-        assert "0" in comp["input_history"]
-        assert "1" in comp["residual_history"]
+        np.testing.assert_array_equal(comp["input_history/0"][()], [0.0, 0.0])
+        np.testing.assert_array_equal(comp["input_history/1"][()], [mix, 0.0])
+        np.testing.assert_array_equal(comp["residual_history/0"][()], [1.0, 0.0])
+        np.testing.assert_array_equal(comp["residual_history/1"][()], [0.0, 1.0])
 
 
 def test_iter_one_resets_existing_component_history(tmp_path):

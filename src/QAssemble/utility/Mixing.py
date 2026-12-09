@@ -49,6 +49,8 @@ class Mixing:
     ) -> np.ndarray:
         mix = Mixing._validate_mix(mix)
         fnew = Mixing._as_array("fnew", fnew)
+        if mix == 1.0:
+            return fnew
         fold = Mixing._as_array("fold", fold)
         Mixing._validate_same_shape("fold", fold, fnew)
 
