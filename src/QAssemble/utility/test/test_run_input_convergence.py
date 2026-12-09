@@ -6,7 +6,7 @@ import pytest
 from QAssemble.Run import Run
 
 
-def _write_minimal_input(path, control_extra):
+def _write_minimal_input(path, control_extra, *, method="dmft"):
     path.write_text(
         textwrap.dedent(
             f"""
@@ -30,7 +30,7 @@ def _write_minimal_input(path, control_extra):
             }}
 
             Control = {{
-                'Method': 'dmft',
+                'Method': {method!r},
                 'Prefix': 'calc',
                 'beta': 100,
                 {control_extra}

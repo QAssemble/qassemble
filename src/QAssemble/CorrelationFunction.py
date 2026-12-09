@@ -1159,6 +1159,7 @@ class CorrelationFunction(object):
         hdf5file = self.hdf5path
         group = "gwedmft"
         run = self.control["run"]
+        initial_bweiss = run.get("GWEDMFTInitialBWeiss", "pdc")
         consistent_seed = run.get(
             "GWEDMFTConsistentSeed", run.get("gwedmft_consistent_seed", False)
         )
@@ -1182,13 +1183,21 @@ class CorrelationFunction(object):
         mode = self.control["run"].get("mode", "FromScratch")
         if mode in ("Auto", "Restart") and os.path.exists(hdf5file):
             with h5py.File(hdf5file, "r") as handle:
-                if group in handle and handle[group].attrs.get("static_convention") != 4:
-                    raise RuntimeError(
-                        "GW+EDMFT previous static convention checkpoint: fresh start "
-                        "required with a new output prefix (static_convention=4). "
-                        "이전 규약 checkpoint, fresh start 필요."
-                    )
                 if group in handle:
+                    attrs = handle[group].attrs
+                    saved_bweiss = attrs.get("gwedmft_initial_bweiss", "pdc")
+                    if saved_bweiss != initial_bweiss:
+                        raise RuntimeError(
+                            "GWEDMFTInitialBWeiss checkpoint mismatch: "
+                            f"saved {saved_bweiss!r}, requested {initial_bweiss!r}. "
+                            "Use FromScratch with a new Prefix."
+                        )
+                    if attrs.get("static_convention") != 4:
+                        raise RuntimeError(
+                            "GW+EDMFT previous static convention checkpoint: fresh start "
+                            "required with a new output prefix (static_convention=4). "
+                            "이전 규약 checkpoint, fresh start 필요."
+                        )
                     IO.CheckBasisFingerprint(handle, group, self.dlr)
         resume = (IO.LastCompleteIteration(hdf5file, group, problem_keys, itermax)
                   if mode in ("Auto", "Restart") else 0)
@@ -1199,6 +1208,7 @@ class CorrelationFunction(object):
             attrs["static_convention"] = 4
             if not resume:
                 attrs["gwedmft_consistent_seed"] = bool(consistent_seed)
+                attrs["gwedmft_initial_bweiss"] = initial_bweiss
         if mode in ("Auto", "Restart"):
             logger.info("[GW+EDMFT] resume iteration=%d", resume)
             if resume:
@@ -1296,6 +1306,13 @@ class CorrelationFunction(object):
                 raise RuntimeError(f"GW+EDMFT non-finite pre-run mu={green.mu}")
             green.Save("gkf")
             if consistent_seed:
+                if initial_bweiss != "pdc":
+                    logger.info(
+                        "[GW+EDMFT] GWEDMFTInitialBWeiss=%s uses zero seeds instead of "
+                        "the P_DC seed; GWEDMFTConsistentSeed still rebuilds W^(0) "
+                        "from the G_HF bubble.",
+                        initial_bweiss,
+                    )
                 p_seed_lattice = P(
                     crystal=self.crystal, dlr=self.dlr, green=green.rt,
                     hdf5file=hdf5file, group=group, iteration=0,
@@ -1397,6 +1414,7 @@ class CorrelationFunction(object):
             polc.GWContribution(gw_result.pol)
 
             diag_by_key = {}
+            first_bath_without_pdc = iteration == 1 and initial_bweiss != "pdc"
             for key in problem_keys:
                 hf_loc_result = HFLoc(
                     gloc=gloc_by_key[key],
@@ -1446,6 +1464,7 @@ class CorrelationFunction(object):
                     value=gw_loc_result.pol.f,
                     method=mixing_method,
                     npulay=npulay,
+                    seed=np.zeros_like(gw_loc_result.pol.f) if first_bath_without_pdc else None,
                 )
 
                 dc_f = hf_loc_result.sigf.floc
@@ -1464,7 +1483,13 @@ class CorrelationFunction(object):
                     gw_loc_result.pol, projector, key, density_only=uoffzero
                 )
 
-                if iteration == 1:
+                w_seed = wloc_by_key[key]
+                if first_bath_without_pdc:
+                    p_seed = None
+                    if initial_bweiss == "bare":
+                        v = self.vbare.vloc.vproj[key]
+                        w_seed = np.broadcast_to(v[..., None], w_seed.f.shape)
+                elif iteration == 1:
                     # First bath: (I + W_loc P_dc)^-1 W_loc (FullGWEDMFT pdc1st=1).
                     p_seed = gw_loc_result.pol.f
                     if uoffzero:
@@ -1495,7 +1520,7 @@ class CorrelationFunction(object):
                     projector=projector,
                     key=key,
                     vloc=self.vbare.vloc,
-                    w=wloc_by_key[key],
+                    w=w_seed,
                     p=p_seed,
                     hdf5file=hdf5file,
                     group=group,

@@ -105,14 +105,27 @@ class Run:
         mixing_method = ini.get("MixingMethod", "pulay")
         project_first = self._as_bool(ini.get("BWeissProjectFirst", False))
         consistent_seed = self._as_bool(ini.get("GWEDMFTConsistentSeed", False))
+        initial_bweiss = str(ini.get("GWEDMFTInitialBWeiss", "pdc")).lower()
+        if initial_bweiss not in {"pdc", "bare", "wloc"}:
+            raise ValueError("GWEDMFTInitialBWeiss must be 'pdc', 'bare', or 'wloc'")
         if project_first and str(mixing_method).lower() != "linear":
             raise ValueError("BWeissProjectFirst requires MixingMethod='linear'")
 
         # if control["run"}]
         if os.path.exists(control["run"]["fn"] + ".h5"):
-            file = h5py.File(control["run"]["fn"] + ".h5", "r")
-            group = file["input"]
-            d1 = self.Hdf52Dict(group)
+            with h5py.File(control["run"]["fn"] + ".h5", "r") as file:
+                # The correlation-function constructor writes the init group.
+                if (control["run"]["method"] == "gw+edmft"
+                        and control["run"]["mode"] in ("Auto", "Restart")
+                        and "gwedmft" in file):
+                    saved_bweiss = file["gwedmft"].attrs.get("gwedmft_initial_bweiss", "pdc")
+                    if saved_bweiss != initial_bweiss:
+                        raise RuntimeError(
+                            "GWEDMFTInitialBWeiss checkpoint mismatch: "
+                            f"saved {saved_bweiss!r}, requested {initial_bweiss!r}. "
+                            "Use FromScratch with a new Prefix."
+                        )
+                d1 = self.Hdf52Dict(file["input"])
             logger.info(self.CheckInput(d1=d1, d2=loc))
             testloc = self.ChangeInput(copy.deepcopy(loc))
             if self.CheckInput(d1=d1, d2=testloc):
@@ -208,6 +221,7 @@ class Run:
         control["run"]["bweiss_project_first"] = project_first
         control["run"]["GWEDMFTConsistentSeed"] = consistent_seed
         control["run"]["gwedmft_consistent_seed"] = consistent_seed
+        control["run"]["GWEDMFTInitialBWeiss"] = initial_bweiss
         control["run"]["SigImpGuardMode"] = str(
             ini.get("SigImpGuardMode", "fallback_previous")
         ).lower()
@@ -423,9 +437,8 @@ class Run:
         check = []
         requested = d2.get("Control", {})
         method = requested.get("Method")
-        local_restart = method in ("dmft", "edmft") and requested.get("Mode") in (
-            "Auto", "Restart",
-        )
+        restarting = requested.get("Mode") in ("Auto", "Restart")
+        local_restart = method in ("dmft", "edmft") and restarting
         if local_restart:
             saved = d1.get("Control", {})
             if saved.get("Method") != method:
@@ -446,6 +459,10 @@ class Run:
                 ):
                     continue
                 elif local_restart and key == "Control" and key2 == "NSCF":
+                    continue
+                elif (method == "gw+edmft" and restarting and key == "Control"
+                      and key2 == "GWEDMFTInitialBWeiss"):
+                    # ReadInput validates the checkpoint attribute instead.
                     continue
                 elif key not in d1 or key2 not in d1[key] or d1[key][key2] == d2[key][key2]:
                     check.append(1)

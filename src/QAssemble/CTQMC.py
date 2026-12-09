@@ -690,12 +690,11 @@ class CTQMC(object):
     
     def _mix_pimp(self, iter):
         seed = None
-        if (
-            iter == 1
-            and self.control.get("method") == "gw+edmft"
-            and self._control_bool("GWEDMFTConsistentSeed", "gwedmft_consistent_seed")
-        ):
-            seed = self.bweiss.p
+        if iter == 1 and self.control.get("method") == "gw+edmft":
+            if self.control.get("GWEDMFTInitialBWeiss", "pdc") != "pdc":
+                seed = np.zeros_like(self.pimp.f)
+            elif self._control_bool("GWEDMFTConsistentSeed", "gwedmft_consistent_seed"):
+                seed = self.bweiss.p
         if seed is None:
             self.pimp.Mixing()
             return
