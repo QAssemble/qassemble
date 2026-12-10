@@ -1,15 +1,10 @@
 # QAssemble
 
-**QAssemble** is a pure-Python quantum simulation package for calculating electronic properties of materials using free energy functional approaches. Built entirely with the Python standard library and a minimal set of well-established scientific packages — no compiled extensions or domain-specific frameworks required.
+**QAssemble** is a Python quantum simulation package for calculating electronic properties of materials using free energy functional approaches. Its DLR transforms use the native cppdlr backend through `pycppdlr`.
 
-## Why Pure Python?
+## Implementation
 
-QAssemble is intentionally implemented in **pure Python**, meaning:
-
-- No C/C++/Fortran extensions beyond what NumPy/SciPy already provide
-- No proprietary or hard-to-install domain-specific libraries
-- Readable, hackable source code — every algorithm is visible and modifiable
-- Easy to install, easy to extend, and easy to understand
+Physics algorithms are implemented in Python with NumPy/SciPy. The DLR basis and transforms use a compiled binding.
 
 ## Features
 
@@ -38,7 +33,7 @@ QAssemble is intentionally implemented in **pure Python**, meaning:
 | [h5py](https://www.h5py.org/) | HDF5-based data storage |
 | [mpi4py](https://mpi4py.readthedocs.io/) | MPI parallelization |
 | [Matplotlib](https://matplotlib.org/) | Plotting |
-| [pydlr](https://github.com/flatironinstitute/libdlr) | Discrete Lehmann Representation |
+| [pycppdlr](pycppdlr/README.md) | Native DLR basis and transforms, built from this checkout |
 | [SymPy](https://www.sympy.org/) | Wigner 3j symbols and Gaunt coefficients |
 | [pymatgen](https://pymatgen.org/) | Crystal structure utilities |
 
@@ -49,8 +44,12 @@ QAssemble is intentionally implemented in **pure Python**, meaning:
 ```bash
 git clone https://github.com/Mo-Seong-Jun/QAssemble.git
 cd QAssemble
+git submodule update --init cppdlr
+python -m pip install ./pycppdlr
 pip install .
 ```
+
+Install `pycppdlr` in the same Python environment before installing QAssemble. The binding requires CMake, a C++23 compiler, OpenMP, OpenBLAS, MPI, and HDF5. See the [build prerequisites and macOS command](pycppdlr/README.md#build-on-macos-arm64). Use a fresh output prefix for GW runs when switching DLR backends.
 
 ### Editable install (for development)
 
