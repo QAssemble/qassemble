@@ -1344,7 +1344,7 @@ def _sigma_at_lowest_matsubara(sigmagwc, sigmac, beta):
                 for ik in range(nk):
                     ff = samples[iorb, jorb, js, ik, :]
                     fxx = dlr.dF.dlr_from_matsubara(ff, beta=beta, xi=-1)
-                    val = dlr.dF.eval_dlr_freq(fxx[:, None, None], iw0, beta=beta, xi=-1)
+                    val = dlr.dF.eval_dlr_freq(fxx.conj()[:, None, None], iw0, beta=beta, xi=-1)
                     sigma0[iorb, jorb, js, ik] = val[0, 0, 0]
     return sigma0
 
