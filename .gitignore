@@ -5,3 +5,5 @@ test/Dongming
 AGENTS.md
 __pycache__/
 *.pyc
+pycppdlr/build/
+!pycppdlr/tests/
