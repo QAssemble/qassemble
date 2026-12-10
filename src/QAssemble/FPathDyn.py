@@ -102,7 +102,7 @@ class FPathDyn(object):
         nrk = mat.shape[3]
         nft = mat.shape[4]
 
-        matinv = np.zeros((norb, norb, ns, nrk, nft), dtype=np.complex64)
+        matinv = np.zeros((norb, norb, ns, nrk, nft), dtype=np.complex128)
 
         for ift in range(nft):
             for irk in range(nrk):

@@ -317,7 +317,7 @@ class BasisIndex(object):
 
         norb = len(self.bind)
         norbc = len(self.find)
-        matout = np.zeros((norb,norb),dtype=np.complex64)
+        matout = np.zeros((norb,norb),dtype=np.complex128)
 
         for l, k, j, i in itertools.product(range(norbc), repeat=4):
             iorb = self.bbasis[i, l] - 1  # bbasis is 1-based
@@ -339,7 +339,7 @@ class BasisIndex(object):
         norbc = len(self.find)
         norb = len(self.bind)
 
-        matout = np.zeros((norbc,norbc,norbc,norbc),dtype=np.complex64)
+        matout = np.zeros((norbc,norbc,norbc,norbc),dtype=np.complex128)
 
         for l, k, j, i in itertools.product(range(norbc), repeat=4):
             iorb = self.bbasis[i, l] - 1  # bbasis is 1-based
@@ -360,7 +360,7 @@ class BasisIndex(object):
 
         norbc = len(self.find)
 
-        matout = np.zeros((norbc,norbc,norbc,norbc),dtype=np.complex64)
+        matout = np.zeros((norbc,norbc,norbc,norbc),dtype=np.complex128)
 
         for l, k, j, i in itertools.product(range(norbc), repeat=4):
             iorb = self.pbasis[i, l]

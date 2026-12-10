@@ -84,7 +84,7 @@ class FPathStc(object):
         ns = mat.shape[2]
         nrk = mat.shape[3]
 
-        matinv = np.zeros((norb, norb, ns, nrk), dtype=np.complex64)
+        matinv = np.zeros((norb, norb, ns, nrk), dtype=np.complex128)
 
         for irk in range(nrk):
             for js in range(ns):
