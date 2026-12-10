@@ -40,42 +40,32 @@ class FPathDyn(object):
             pass
         else:
             if os.path.exists(hdf5file):
-                glob = h5py.File(hdf5file)
-                ini = glob["input"]
-                tempcry = ini["Crystal"]
-                control = ini["Control"]
-                cry = {}
-                kb = 8.6173303 * 10**-5
-                for key in tempcry.keys():
-                    if type(tempcry[key][()]) == bytes:
-                        cry[key] = str(tempcry[key][()], "utf-8")
-                    else:
-                        cry[key] = tempcry[key][()]
-                for key in cry.keys():
-                    if key == "Basis":
+                with h5py.File(hdf5file, "r") as glob:
+                    ini = glob["input"]
+                    control = ini["Control"]
+                    dlr_keys = {
+                        "DLREps": "eps",
+                        "BosonSymmetry": "symmetry",
+                        "FermionSymmetry": "fermion_symmetry",
+                    }
+                    missing = [key for key in dlr_keys if key not in control]
+                    if missing:
+                        raise ValueError(
+                            f"{hdf5file}: missing cppdlr basis settings in input/Control "
+                            f"({', '.join(missing)}); legacy HDF5 data cannot be read on a new DLR basis."
+                        )
+                    ft_input = {name: control[key][()] for key, name in dlr_keys.items()}
+                    ft_input.update({key: control[key][()] for key in ("T", "beta") if key in control})
+                    cutoff = control.get("MatsubaraCutOff")
+                    ft_input["cutoff"] = cutoff[()] if cutoff is not None else 50
+                    cry = {}
+                    for key, entry in ini["Crystal"].items():
+                        value = entry[()]
+                        cry[key] = value.decode("utf-8") if isinstance(value, bytes) else value
+                    for key in ("Basis", "KGrid", "RVec"):
                         cry[key] = eval(cry[key])
-                    elif key == "KGrid":
-                        cry[key] = eval(cry[key])
-                    elif key == "RVec":
-                        cry[key] = eval(cry[key])
-                    else:
-                        cry[key] = cry[key]
-
                 crystal = Crystal(cry=cry)
-                if ("T" in control) and ("beta" not in control):
-                    T = control["T"][()]
-                    beta = 1 / (T * kb)
-                elif ("T" not in control) and ("beta" in control):
-                    beta = control["beta"][()]
-                    T = 1 / (beta * kb)
-                cutoff = control.get("MatsubaraCutOff", 50)
-                ft_input = {}
-                ft_input["T"] = T
-                ft_input["beta"] = beta
-                ft_input["cutoff"] = cutoff[()]
-                # print(cutoff[()])
                 dlr = DLR(ft_input)
-                glob.close()
             elif (crystal is not None) and (dlr is not None):
                 pass                
             else:

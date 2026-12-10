@@ -21,6 +21,42 @@ class Fourier:
     """
     
     @staticmethod
+    def _tail_fit_indices(
+        freq: np.ndarray,
+        tail_points: int,
+        log_spaced: bool = False,
+    ) -> np.ndarray:
+        """Select grid indices for a high-frequency tail fit.
+
+        ``log_spaced=False`` reproduces the historical selection: the
+        ``tail_points`` largest-``|freq|`` entries.  On a signed uniform grid
+        those are contiguous points (with +/- duplicates of the same
+        ``|freq|``), which makes the 4-column tail design matrix severely
+        ill-conditioned and the fitted ``c2``/``c3`` moments garbage.
+
+        ``log_spaced=True`` instead snaps ~``tail_points`` log-spaced targets
+        in ``[|freq|_max/10, |freq|_max]`` onto actual positive-branch grid
+        points (``np.unique`` collapses duplicate snaps).  Spreading the fit
+        over a decade keeps the design well conditioned; only real grid
+        frequencies are ever used.  Falls back to the largest-``|freq|``
+        selection when fewer than 4 distinct points survive.
+        """
+        freq = np.asarray(freq, dtype=np.float64)
+        if log_spaced:
+            pos = np.flatnonzero(freq > 0.0)
+            if pos.size >= 4:
+                fmax = float(np.max(freq[pos]))
+                targets = np.geomspace(fmax / 10.0, fmax, int(tail_points))
+                nearest = pos[
+                    np.argmin(np.abs(freq[pos][None, :] - targets[:, None]), axis=1)
+                ]
+                idx = np.unique(nearest)
+                if idx.size >= 4:
+                    return idx
+            tail_points = min(int(tail_points), freq.size)
+        return np.argsort(np.abs(freq))[-int(tail_points):]
+
+    @staticmethod
     def FLocDynM(freq: np.ndarray, ff1: np.ndarray, ff2: np.ndarray, isgreen: bool, highzero: bool) -> Tuple[np.ndarray, np.ndarray]:
         """
         Calculate high-frequency moments of local fermionic Green's function.

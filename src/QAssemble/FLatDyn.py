@@ -742,8 +742,8 @@ class GreenInt(FLatDyn):
             try:
                 shift_est = float(np.mean(diag)) if diag is not None else 0.0
                 shift_spread = float(np.max(np.abs(diag - shift_est))) if diag is not None else 0.0
-                mumin = self.dlr.omega[0] + shift_est - 1.5 * shift_spread
-                mumax = self.dlr.omega[-1] + shift_est + 1.5 * shift_spread
+                mumin = -self.dlr.cutoff + shift_est - 1.5 * shift_spread
+                mumax = self.dlr.cutoff + shift_est + 1.5 * shift_spread
                 logger.info(f"minimum : {mumin}, maximum : {mumax}")
 
                 nmin, nmax = self.NumOfE(mumin), self.NumOfE(mumax)

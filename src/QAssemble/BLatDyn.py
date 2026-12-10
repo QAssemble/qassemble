@@ -83,19 +83,11 @@ class BLatDyn(object):
         btau = np.zeros((norb, norb, ns, ns, nrk, ntau), dtype=np.complex128)
         batch = norb * norb * ns * ns
 
-        from scipy.linalg import lu_solve
-
         for ik in range(nrk):
             bf_block = np.moveaxis(bf[:, :, :, :, ik, :], -1, 0)
             bf_2d = np.ascontiguousarray(bf_block).reshape(nfreq, batch)
 
-            G_xaa = lu_solve(
-                (self.dlr.dB.dlrmf2cf, self.dlr.dB.mf2cfpiv),
-                bf_2d / self.dlr.beta,
-            )
-            G_xaa /= self.dlr.dB.bosonic_corr_x[:, None]
-
-            btau_2d = np.tensordot(self.dlr.dB.T_lx, G_xaa, axes=(1, 0))
+            btau_2d = self.dlr.BatchBF2T(bf_2d)
             btau[:, :, :, :, ik, :] = np.moveaxis(
                 btau_2d.reshape(ntau, norb, norb, ns, ns),
                 0,
@@ -115,18 +107,11 @@ class BLatDyn(object):
         bf = np.zeros((norb, norb, ns, ns, nrk, nfreq), dtype=np.complex128)
         batch = norb * norb * ns * ns
 
-        from scipy.linalg import lu_solve
-
         for ik in range(nrk):
             btau_block = np.moveaxis(btau[:, :, :, :, ik, :], -1, 0)
             btau_2d = np.ascontiguousarray(btau_block).reshape(ntau, batch)
 
-            fxx = lu_solve((self.dlr.dB.dlrit2cf, self.dlr.dB.it2cfpiv), btau_2d)
-            bf_2d = self.dlr.beta * np.tensordot(
-                self.dlr.dB.T_qx * self.dlr.dB.bosonic_corr_x[None, :],
-                fxx,
-                axes=(1, 0),
-            )
+            bf_2d = self.dlr.BatchBT2F(btau_2d)
             bf[:, :, :, :, ik, :] = np.moveaxis(
                 bf_2d.reshape(nfreq, norb, norb, ns, ns),
                 0,

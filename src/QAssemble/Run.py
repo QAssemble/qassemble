@@ -20,6 +20,8 @@ logger = logging.getLogger("QAssemble")
 DEFAULT_INPUT_FILE = "qassemble.in"
 LEGACY_INPUT_FILE = "input.ini"
 REQUIRED_INPUT_SECTIONS = ("Crystal", "Hamiltonian", "Control")
+_DLR_CONTROL_DEFAULTS = {"BosonSymmetry": True, "FermionSymmetry": True, "DLREps": 1e-12}
+_LEGACY_DLR_CONTROL_DEFAULTS = {"BosonSymmetry": False, "FermionSymmetry": False, "DLREps": 1e-15}
 
 
 class InputFormatError(ValueError):
@@ -225,6 +227,8 @@ class Run:
         inicrystal = loc["Crystal"]
         ham = loc["Hamiltonian"]
         ini = loc["Control"]
+        for key, default in _DLR_CONTROL_DEFAULTS.items():
+            ini.setdefault(key, default)
         ini["name"] = "Control"
         self.CheckKeyinString("Method", ini)
         self.CheckKeyinString("Prefix", ini)
@@ -237,6 +241,8 @@ class Run:
             with h5py.File(control["run"]["fn"] + ".h5", "r") as file:
                 group = file["input"]
                 d1 = self.Hdf52Dict(group)
+                for key, default in _LEGACY_DLR_CONTROL_DEFAULTS.items():
+                    d1["Control"].setdefault(key, default)
                 logger.info(self.CheckInput(d1=d1, d2=loc))
                 testloc = self.ChangeInput(copy.deepcopy(loc))
                 if self.CheckInput(d1=d1, d2=testloc):
@@ -432,6 +438,9 @@ class Run:
         control["ft"]["T"] = T
         control["ft"]["beta"] = beta
         control["ft"]["cutoff"] = cutoff
+        control["ft"]["symmetry"] = ini["BosonSymmetry"]
+        control["ft"]["fermion_symmetry"] = ini["FermionSymmetry"]
+        control["ft"]["eps"] = ini["DLREps"]
 
         self.control = control
 
