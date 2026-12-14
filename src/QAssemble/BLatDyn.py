@@ -279,7 +279,12 @@ class BLatDyn(object):
         batch = norb * norb * ns * ns * nrk
         bf_2d = np.ascontiguousarray(bf_t).reshape(nfreq, batch)
 
-        btau_2d = self.dlr.BatchBF2T(bf_2d)
+        if self.dlr.dB.paired:
+            # Paired K+ samples are real/even; lattice channels are complex/even.
+            btau_2d = (self.dlr.BatchBF2T(bf_2d.real)
+                       + 1j * self.dlr.BatchBF2T(bf_2d.imag))
+        else:
+            btau_2d = self.dlr.BatchBF2T(bf_2d)
         ntau = btau_2d.shape[0]
         btau = btau_2d.reshape(ntau, norb, norb, ns, ns, nrk)
         btau = np.moveaxis(btau, 0, -1)  # (norb, norb, ns, ns, nrk, ntau)
@@ -297,7 +302,11 @@ class BLatDyn(object):
         batch = norb * norb * ns * ns * nrk
         btau_2d = np.ascontiguousarray(btau_t).reshape(ntau, batch)
 
-        bf_2d = self.dlr.BatchBT2F(btau_2d)
+        if self.dlr.dB.paired:
+            bf_2d = (self.dlr.BatchBT2F(btau_2d.real)
+                     + 1j * self.dlr.BatchBT2F(btau_2d.imag))
+        else:
+            bf_2d = self.dlr.BatchBT2F(btau_2d)
         nfreq = bf_2d.shape[0]
         bf = bf_2d.reshape(nfreq, norb, norb, ns, ns, nrk)
         bf = np.moveaxis(bf, 0, -1)  # (norb, norb, ns, ns, nrk, nfreq)
