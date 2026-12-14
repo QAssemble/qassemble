@@ -103,6 +103,7 @@ class Run:
         control["run"]["fn"] = ini.get("Prefix", "glob")
         control["run"]["method"] = ini.get("Method")
         control["run"]["mode"]   = ini.get("Mode", "FromScratch")
+        mix = control["run"]["mix"] = ini.get("Mix", 0.1)
         mixing_method = ini.get("MixingMethod", "pulay")
         project_first = self._as_bool(ini.get("BWeissProjectFirst", False))
         consistent_seed = self._as_bool(ini.get("GWEDMFTConsistentSeed", False))
@@ -130,16 +131,20 @@ class Run:
             missing_mix = {}
             with h5py.File(hdf5file, "r") as file:
                 # The correlation-function constructor writes the init group.
+                legacy_gwedmft = False
                 if (control["run"]["method"] == "gw+edmft"
                         and control["run"]["mode"] in ("Auto", "Restart")
                         and "gwedmft" in file):
-                    saved_bweiss = file["gwedmft"].attrs.get("gwedmft_initial_bweiss", "pdc")
+                    gwedmft_attrs = file["gwedmft"].attrs
+                    saved_bweiss = gwedmft_attrs.get("gwedmft_initial_bweiss", "pdc")
                     if saved_bweiss != initial_bweiss:
                         raise RuntimeError(
                             "GWEDMFTInitialBWeiss checkpoint mismatch: "
                             f"saved {saved_bweiss!r}, requested {initial_bweiss!r}. "
                             "Use FromScratch with a new Prefix."
                         )
+                    legacy_gwedmft = "gwedmft_lattice_pol_mix" not in gwedmft_attrs
+
                 input_group = file["input"]
                 d1 = self.Hdf52Dict(input_group)
                 if (control["run"]["method"] in ("dmft", "edmft", "gw+edmft")
@@ -158,6 +163,24 @@ class Run:
                             "or use FromScratch with a new Prefix."
                         )
                     missing_mix = {key: value for key, value in mix_rates.items() if key not in attrs}
+
+                if legacy_gwedmft:
+                    if saved_bweiss != "pdc":
+                        raise RuntimeError(
+                            "This GW+EDMFT checkpoint was written before P_DC started from the "
+                            "raw first iteration for 'bare'/'wloc'. Its mixing history cannot "
+                            "be continued. Use FromScratch with a new Prefix."
+                        )
+                    try:
+                        lattice_mix = float(mix)
+                    except (TypeError, ValueError, OverflowError) as exc:
+                        raise ValueError("Mix must be numeric") from exc
+                    if mix_rates["mix_p"] != lattice_mix:
+                        raise RuntimeError(
+                            "This GW+EDMFT checkpoint mixed the lattice GW polarization with "
+                            "Mix while P_DC used MixP. Its mixing history cannot be continued "
+                            "with lattice MixP mixing. Use FromScratch with a new Prefix."
+                        )
             logger.info(self.CheckInput(d1=d1, d2=loc))
             testloc = self.ChangeInput(copy.deepcopy(loc))
             if not self.CheckInput(d1=d1, d2=testloc):
@@ -216,7 +239,6 @@ class Run:
 
         ######## Check the method ########
 
-        control["run"]["mix"] = ini.get("Mix", 0.1)
         control["run"]["MixingMethod"] = mixing_method
         if "MinSCF" in ini:
             min_scf = int(ini["MinSCF"])

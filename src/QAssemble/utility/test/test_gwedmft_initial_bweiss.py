@@ -61,7 +61,9 @@ def test_cli_resume_checks_normalized_choice_before_writing(monkeypatch, tmp_pat
     runner.ReadInput()
     checkpoint = tmp_path / "calc.h5"
     with h5py.File(checkpoint, "a") as file:
-        file.create_group("gwedmft").attrs[ATTR] = "bare"
+        group = file.create_group("gwedmft")
+        group.attrs[ATTR] = "bare"
+        group.attrs["gwedmft_lattice_pol_mix"] = "mix_p"
     original = checkpoint.read_bytes()
 
     _write_minimal_input(input_path, f"'Mode': {mode!r}, '{OPTION}': 'wloc',", method="gw+edmft")
@@ -187,7 +189,6 @@ def test_default_bath_matches_pdc_and_previous_equations(first_iteration, consis
 def test_non_pdc_bath_and_first_mixing(first_iteration, choice, consistent_seed):
     run, wloc, pdc_raw, pimp_raw = first_iteration
     selected = run(choice, consistent_seed)
-    reference = run("pdc", True)
     bath = selected.bath
 
     assert bath.p is None
@@ -206,10 +207,9 @@ def test_non_pdc_bath_and_first_mixing(first_iteration, choice, consistent_seed)
 
     np.testing.assert_array_equal(selected.seed, np.zeros_like(pimp_raw))
     np.testing.assert_array_equal(selected.pimp, ALPHA * pimp_raw)
-    np.testing.assert_array_equal(selected.pdc, ALPHA * pdc_raw)
+    np.testing.assert_array_equal(selected.pdc, pdc_raw)
     delta = selected.pimp - selected.pdc
-    np.testing.assert_allclose(delta, ALPHA * (pimp_raw - pdc_raw), rtol=1e-14, atol=0)
-    np.testing.assert_allclose(delta, reference.pimp - reference.pdc, rtol=1e-14, atol=0)
+    np.testing.assert_allclose(delta, ALPHA * pimp_raw - pdc_raw, rtol=1e-14, atol=0)
 
 
 @pytest.mark.parametrize("mode", ["Auto", "Restart"])

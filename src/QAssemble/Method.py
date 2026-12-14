@@ -191,6 +191,7 @@ class GW(object):
         self.group = kwargs.get('group', 'gw')
         self.iteration = kwargs.get('iteration', None)
         self.mix = kwargs.get('mix', None)
+        self.mix_p = kwargs.get('mix_p', None)
         self.mixing_method = kwargs.get('mixing_method', 'pulay')
         self.npulay = int(kwargs.get('npulay', 5))
 
@@ -232,7 +233,7 @@ class GW(object):
                 npulay=self.npulay,
             )
             p.Mixing(
-                mix=self.mix,
+                mix=self.mix_p if self.mix_p is not None else self.mix,
                 method=self.mixing_method,
                 npulay=self.npulay,
             )

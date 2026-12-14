@@ -1,7 +1,10 @@
+from types import SimpleNamespace
+
 import h5py
 import numpy as np
 import pytest
 
+from QAssemble import Method as method_mod
 from QAssemble.utility.HDF5 import IO
 from QAssemble.utility.Mixing import Mixing
 
@@ -122,6 +125,62 @@ def test_hdf5_linear_mixing_restarts_from_last(tmp_path):
             [11.0],
         )
         assert list(handle["calc/Mixing/global/a/input_history"].keys()) == []
+
+
+@pytest.mark.parametrize("mix_p, pol_rate", [(0.375, 0.375), (None, 0.5)], ids=["split", "fallback"])
+def test_gw_persists_linear_mixing_with_separate_polarization_rate(monkeypatch, tmp_path, mix_p, pol_rate):
+    path = tmp_path / "mix.h5"
+    raw_pol = np.asarray([[2.0, 6.0], [10.0, -2.0]], dtype=complex)
+    raw_siggwc = np.asarray([[-4.0, 8.0j], [4.0, 12.0j]])
+
+    def synthetic_output(quantity, raw_values):
+        def create(*, hdf5file, group, iteration, **kwargs):
+            # Inject raw Matsubara values and keep the real Mixing and Save methods.
+            obj = object.__new__(quantity)
+            obj.hdf5file, obj.group, obj.iteration = hdf5file, group, iteration
+            obj.subgroup = quantity.__name__
+            obj.mixer = Mixing()
+            obj.kf = raw_values[iteration - 1].copy()
+            obj.F2T = obj.K2R = np.copy
+            return obj
+
+        return create
+
+    monkeypatch.setattr(method_mod, "P", synthetic_output(method_mod.P, raw_pol))
+    monkeypatch.setattr(method_mod, "SigGWC", synthetic_output(method_mod.SigGWC, raw_siggwc))
+    g = SimpleNamespace(crystal=None, dlr=None, rt=None)
+    w = SimpleNamespace(crt=None)
+    for iteration in (1, 2):
+        method_mod.GW(
+            g, w, hdf5file=str(path), group="gwedmft", iteration=iteration,
+            mix=0.5, mix_p=mix_p, mixing_method="linear",
+        )()
+
+    with h5py.File(path, "r") as handle:
+        mixing = handle["gwedmft/Mixing/global"]
+        for component, raw, rate in (("pol", raw_pol, pol_rate), ("siggwc", raw_siggwc, 0.5)):
+            np.testing.assert_array_equal(mixing[f"{component}/last.1"][()], raw[0])
+            np.testing.assert_array_equal(
+                mixing[f"{component}/last.2"][()], (1 - rate) * raw[0] + rate * raw[1],
+                err_msg=component,
+            )
+
+
+def test_hdf5_linear_mixing_commutes_with_momentum_average(tmp_path):
+    path = tmp_path / "mix.h5"
+    bubbles = np.asarray([
+        [[-1.2, 0.3], [-0.8, 1.1], [-1.3, 0.5]],
+        [[-2.1, 0.1], [-1.5, 0.4], [-1.2, 1.2]],
+        [[-1.4, 1.3], [-2.2, 0.2], [-1.8, 0.2]],
+    ])
+    for iteration, bubble in enumerate(bubbles, start=1):
+        local_bubble = bubble.mean(axis=0)
+        lattice = _mix_component(path, iter=iteration, mix=0.375, component="pol", value=bubble)
+        dc = _mix_component(path, iter=iteration, mix=0.375, key="1", component="pdc", value=local_bubble)
+        if iteration == 1:
+            np.testing.assert_array_equal(lattice, bubble)
+            np.testing.assert_array_equal(dc, local_bubble)
+        np.testing.assert_allclose(lattice.mean(axis=0) - dc, 0, rtol=0, atol=1e-14)
 
 
 @pytest.mark.parametrize("mix", [0.5, 1.0], ids=["pulay", "passthrough"])

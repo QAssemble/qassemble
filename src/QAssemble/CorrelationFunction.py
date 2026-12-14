@@ -1219,6 +1219,7 @@ class CorrelationFunction(object):
             if not resume:
                 attrs["gwedmft_consistent_seed"] = bool(consistent_seed)
                 attrs["gwedmft_initial_bweiss"] = initial_bweiss
+                attrs["gwedmft_lattice_pol_mix"] = "mix_p"
         if mode in ("Auto", "Restart"):
             logger.info("[GW+EDMFT] resume iteration=%d", resume)
             if resume:
@@ -1323,8 +1324,8 @@ class CorrelationFunction(object):
             if consistent_seed:
                 if initial_bweiss != "pdc":
                     logger.info(
-                        "[GW+EDMFT] GWEDMFTInitialBWeiss=%s uses zero seeds instead of "
-                        "the P_DC seed; GWEDMFTConsistentSeed still rebuilds W^(0) "
+                        "[GW+EDMFT] GWEDMFTInitialBWeiss=%s uses a zero seed for P_imp. "
+                        "GWEDMFTConsistentSeed still rebuilds W^(0) "
                         "from the G_HF bubble.",
                         initial_bweiss,
                     )
@@ -1401,6 +1402,7 @@ class CorrelationFunction(object):
                 group=group,
                 iteration=iteration,
                 mix=mix,
+                mix_p=mix_p,
                 mixing_method=mixing_method,
                 npulay=npulay,
             )()
@@ -1479,7 +1481,6 @@ class CorrelationFunction(object):
                     value=gw_loc_result.pol.f,
                     method=mixing_method,
                     npulay=npulay,
-                    seed=np.zeros_like(gw_loc_result.pol.f) if first_bath_without_pdc else None,
                 )
 
                 dc_f = hf_loc_result.sigf.floc

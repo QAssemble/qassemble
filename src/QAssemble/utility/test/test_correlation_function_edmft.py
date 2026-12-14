@@ -1045,7 +1045,7 @@ def test_gwedmft_composes_gw_dc_and_impurity_without_quantity_dicts(monkeypatch,
     assert not any(name.endswith("_by_key") for name in vars(corr))
 
 
-def test_gwedmft_routes_separate_ratios_to_dc_and_keeps_lattice_mix(monkeypatch, tmp_path):
+def test_gwedmft_routes_mix_p_to_lattice_pol_and_dc(monkeypatch, tmp_path):
     stack = _install_fake_edmft_stack(monkeypatch)
     corr = _edmft_correlation_object(
         stack.cf_mod, tmp_path, nscf=2, conv=_FakeConvergence(converge_after=2),
@@ -1068,6 +1068,10 @@ def test_gwedmft_routes_separate_ratios_to_dc_and_keeps_lattice_mix(monkeypatch,
         for method in (stack.HF, stack.GW):
             lattice = method.instances[iteration]
             assert (lattice.kwargs["iteration"], lattice.kwargs["mix"]) == (iteration, 0.5)
+        assert stack.GW.instances[iteration].kwargs["mix_p"] == 0.375
+
+    with h5py.File(corr.hdf5path, "r") as file:
+        assert file["gwedmft"].attrs["gwedmft_lattice_pol_mix"] == "mix_p"
 
 
 def test_gwedmft_consistent_seed_rebuilds_pre_run_w_from_hf_green(

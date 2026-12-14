@@ -293,7 +293,7 @@ def test_input_split_mixing_rejects_invalid_ratios(monkeypatch, tmp_path, key, v
 
 
 @pytest.fixture
-def legacy_mixing_input(monkeypatch, tmp_path):
+def mixing_input(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     ini = tmp_path / "input.ini"
     checkpoint = tmp_path / "calc.h5"
@@ -302,12 +302,73 @@ def legacy_mixing_input(monkeypatch, tmp_path):
         runner = object.__new__(Run)
         _write_minimal_input(ini, extra, method=method)
         runner.ReadInput()
+        return runner, ini, checkpoint
+
+    return create
+
+
+@pytest.fixture
+def legacy_mixing_input(mixing_input):
+    def create(method, extra):
+        runner, ini, checkpoint = mixing_input(method, extra)
         with h5py.File(checkpoint, "a") as handle:
             for key in _MIX_ATTRS:
                 del handle["input"].attrs[key]
         return runner, ini, checkpoint
 
     return create
+
+
+_LEGACY_PDC_SEED_ERROR = "was written before P_DC started from the raw first iteration"
+_LEGACY_LATTICE_MIX_ERROR = "mixed the lattice GW polarization with Mix while P_DC used MixP"
+
+
+@pytest.mark.parametrize("mode", ["Auto", "Restart"])
+@pytest.mark.parametrize(
+    "saved_policy, saved_bweiss, mix, saved_mix_p, requested_mix_p, error",
+    [
+        ("mix_p", "pdc", 0.5, 0.5, 0.5, None),
+        ("mix_p", "pdc", 0.5, 0.375, 0.375, None),
+        ("mix_p", "bare", 0.5, 0.5, 0.5, None),
+        ("mix_p", "bare", 0.5, 0.375, 0.375, None),
+        ("mix_p", "wloc", 0.5, 0.5, 0.5, None),
+        ("mix_p", "wloc", 0.5, 0.375, 0.375, None),
+        pytest.param(
+            None, "pdc", 0.3, 0.3, 0.1,
+            r"Checkpoint mixing ratios differ.*MixP: saved=0\.3, requested=0\.1",
+            id="saved-mix-mismatch",
+        ),
+        pytest.param(None, "bare", 0.5, 0.5, 0.5, _LEGACY_PDC_SEED_ERROR, id="legacy-bare-equal"),
+        pytest.param(None, "bare", 0.5, 0.375, 0.375, _LEGACY_PDC_SEED_ERROR, id="legacy-bare-split"),
+        pytest.param(None, "wloc", 0.5, 0.5, 0.5, _LEGACY_PDC_SEED_ERROR, id="legacy-wloc-equal"),
+        pytest.param(None, "wloc", 0.5, 0.375, 0.375, _LEGACY_PDC_SEED_ERROR, id="legacy-wloc-split"),
+        pytest.param(None, "pdc", 0.5, 0.375, 0.375, _LEGACY_LATTICE_MIX_ERROR, id="legacy-pdc-split"),
+        (None, "pdc", 0.5, 0.5, 0.5, None),
+        pytest.param(None, "pdc", "0.1", 0.1, 0.1, None, id="legacy-string-mix"),
+    ],
+)
+def test_gwedmft_restart_checks_lattice_pol_mixing_policy(
+    mixing_input, mode, saved_policy, saved_bweiss, mix, saved_mix_p, requested_mix_p, error,
+):
+    method = "gw+edmft"
+    options = f"'Mix': {mix!r}, 'GWEDMFTInitialBWeiss': {saved_bweiss!r},"
+    runner, ini, checkpoint = mixing_input(method, options + f" 'MixP': {saved_mix_p},")
+    with h5py.File(checkpoint, "a") as handle:
+        group = handle.create_group("gwedmft")
+        group.attrs["gwedmft_initial_bweiss"] = saved_bweiss
+        if saved_policy is not None:
+            group.attrs["gwedmft_lattice_pol_mix"] = saved_policy
+    original = checkpoint.read_bytes()
+    _write_minimal_input(ini, options + f" 'MixP': {requested_mix_p}, 'Mode': {mode!r},", method=method)
+
+    if error is not None:
+        with pytest.raises(RuntimeError, match=error):
+            runner.ReadInput()
+    else:
+        runner.ReadInput()
+        assert runner.control["run"]["mix_p"] == requested_mix_p
+
+    assert checkpoint.read_bytes() == original
 
 
 @pytest.mark.parametrize("method", ["dmft", "edmft", "gw+edmft"])
