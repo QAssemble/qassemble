@@ -1,4 +1,5 @@
 """Full last-five tail convention and instantaneous bosonic terms."""
+from importlib import import_module
 from types import SimpleNamespace
 import h5py
 import numpy as np
@@ -26,6 +27,100 @@ def fixtures():
                               blocal2pair={"1":[{0:(0,0)}]},ProbFPair2Borb=lambda *args:0,
                               DensityBorbs=lambda key:[0])
     return dlr,crystal,projector
+
+
+@pytest.fixture
+def forbid_boson_qp(monkeypatch):
+    def forbidden(*args, **kwargs):
+        pytest.fail("CausalBosonProjector was constructed with BosonCausalProjection disabled")
+
+    monkeypatch.setattr(import_module("QAssemble.BLocDyn"), "CausalBosonProjector", forbidden)
+
+
+@pytest.mark.parametrize("project_first", [False, True], ids=["mix-then-fit", "fit-then-mix"])
+def test_bweiss_static_fit_without_qp_preserves_two_iterations(tmp_path, forbid_boson_qp, project_first):
+    dlr, crystal, projector = fixtures()
+    v = np.full((1, 1, 1, 1), 4.0)
+    vloc = SimpleNamespace(vproj={"1": v})
+    path = str(tmp_path / "static_bath.h5")
+    control = dict(BWeissProjectFirst=project_first, mix=0.5, mixing_method="linear", npulay=5)
+    previous_cf = previous_static = None
+
+    for iteration in (1, 2):
+        correlated = iteration * (0.02 - 0.1 / (dlr.nu**2 + 0.6**2))
+        bath = BWeiss(
+            crystal, dlr, projector, "1", vloc=vloc, w=v[..., None] + correlated,
+            hdf5file=path, group="gwedmft", iteration=iteration,
+            static_fit=True, causal_projection=False,
+        )
+        fit_input = bath.cf.copy()
+        if not project_first and previous_cf is not None:
+            fit_input = 0.5 * (fit_input + previous_cf)
+
+        bath.Mixing(control)
+
+        np.testing.assert_array_equal(bath.raw_uniform, dlr.MatsubaraDLR2UniformGrid(fit_input, sign=1))
+        for value in (bath.cf, bath.cstatic, bath.c2_mixed):
+            assert np.all(np.isfinite(value))
+        expected_static = bath._projection_cstatic
+        if project_first and previous_static is not None:
+            expected_static = 0.5 * (expected_static + previous_static)
+        np.testing.assert_array_equal(bath.cstatic, expected_static)
+        if not project_first:
+            # The fit changes the raw mixed array, so storing it would fail the history checks.
+            assert bath.projection_delta_abs > 0
+            np.testing.assert_array_equal(bath.c2_mixed, bath._projection_c2)
+
+        with h5py.File(path, "r") as handle:
+            mixing = handle["gwedmft/Mixing/1/bweiss"]
+            assert mixing.attrs["last_iter"] == iteration
+            np.testing.assert_array_equal(mixing["last"][()], bath.cf)
+            np.testing.assert_array_equal(mixing[f"last.{iteration}"][()], bath.cf)
+            cache = handle["gwedmft/BWeiss"]
+            np.testing.assert_array_equal(cache["bweiss_brd_prev.1"][()], bath.cf)
+            np.testing.assert_array_equal(cache["bweiss_cstatic_brd_prev.1"][()], bath.cstatic)
+        previous_cf, previous_static = bath.cf.copy(), bath.cstatic.copy()
+
+
+def test_edmft_bweiss_without_static_fit_or_qp_rebuilds_bath(tmp_path, forbid_boson_qp):
+    dlr, crystal, projector = fixtures()
+    v = np.full((1, 1, 1, 1), 4.0)
+    correlated = 0.04 - 0.1 / (dlr.nu**2 + 0.6**2)
+    bath = BWeiss(
+        crystal, dlr, projector, "1", vloc=SimpleNamespace(vproj={"1": v}),
+        w=v[..., None] + correlated, hdf5file=str(tmp_path / "edmft.h5"),
+        group="edmft", iteration=1, static_fit=False, causal_projection=False,
+    )
+    raw_cf = bath.cf.copy()
+    assert bath.cstatic is None
+    np.testing.assert_array_equal(bath._ProjectBath(raw_cf), raw_cf)
+    np.testing.assert_array_equal(bath._projection_cstatic, np.zeros_like(v))
+
+    bath.Mixing(dict(mix=0.5, mixing_method="linear", npulay=5))
+
+    assert bath.cstatic is None
+    assert bath.projection_delta_abs == 0.0
+    np.testing.assert_array_equal(bath.cf, raw_cf)
+    np.testing.assert_array_equal(bath.ct, bath.F2T(raw_cf))
+    np.testing.assert_array_equal(bath.t, bath.F2T(raw_cf + v[..., None]))
+    np.testing.assert_array_equal(bath.cf_uniform, dlr.MatsubaraDLR2UniformGrid(raw_cf, sign=1))
+    assert np.all(np.isfinite(bath.f_to_solver_uniform))
+
+
+def test_wloc_causal_mode_without_qp_subtracts_fitted_static(tmp_path, forbid_boson_qp):
+    dlr, crystal, projector = fixtures()
+    v = np.full((1, 1, 1, 1), 4.0)
+    correlated = 0.05 - 0.7 / (dlr.nu**2 + 0.6**2)
+    wloc = WLoc(
+        crystal, dlr, projector, "1", wlat=(v[..., None] + correlated)[..., None, :], vloc=v,
+        hdf5file=str(tmp_path / "wloc.h5"), group="gwedmft", iteration=1,
+        causal=True, causal_projection=False,
+    )
+
+    np.testing.assert_array_equal(wloc.cstatic, wloc._projection_cstatic)
+    assert np.all(np.abs(wloc.cstatic) > 1e-3)
+    assert np.all(np.isfinite(wloc.ct))
+    np.testing.assert_array_equal(wloc.ct, wloc.F2T(wloc.cf - wloc.cstatic[..., None]))
 
 
 def test_bweiss_bare_start_has_zero_dynamic_interaction_after_mixing(tmp_path):

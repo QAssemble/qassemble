@@ -1575,3 +1575,57 @@ def test_gwedmft_refuses_incompatible_basis_without_mutation(monkeypatch, tmp_pa
     assert Path(corr.hdf5path).read_bytes() == original
     assert not stack.HFLoc.instances
     assert not stack.ImpurityAction.instances
+
+
+@pytest.mark.parametrize("method", ["EDMFT", "GWEDMFT"])
+def test_local_boson_projection_false_is_written_and_routed(monkeypatch, tmp_path, method):
+    stack = _install_fake_edmft_stack(monkeypatch)
+    corr = _edmft_correlation_object(stack.cf_mod, tmp_path)
+    corr.control["run"]["BosonCausalProjection"] = False
+
+    getattr(corr, method)()
+
+    with h5py.File(corr.hdf5path, "r") as handle:
+        saved = handle[method.lower()].attrs["boson_causal_projection"]
+        assert isinstance(saved, np.bool_) and not saved
+    assert stack.BWeiss.instances
+    assert all(obj.kwargs["causal_projection"] is False for obj in stack.BWeiss.instances)
+    assert stack.WLoc.instances
+    for obj in stack.WLoc.instances:
+        if method == "GWEDMFT":
+            assert obj.kwargs["causal"] is True
+            assert obj.kwargs["causal_projection"] is False
+        else:
+            assert "causal_projection" not in obj.kwargs
+
+
+@pytest.mark.parametrize("method", ["EDMFT", "GWEDMFT"])
+@pytest.mark.parametrize("mode", ["Auto", "Restart"])
+@pytest.mark.parametrize("saved, requested", [
+    (True, False), (False, True), (None, False), (None, True),
+])
+def test_local_boson_projection_restart_policy(monkeypatch, tmp_path, method, mode, saved, requested):
+    stack = _install_fake_edmft_stack(monkeypatch)
+    corr = _edmft_correlation_object(stack.cf_mod, tmp_path)
+    corr.control["run"].update(mode=mode, BosonCausalProjection=requested)
+    group = method.lower()
+    with h5py.File(corr.hdf5path, "w") as handle:
+        stack.cf_mod.IO.WriteBasisFingerprint(handle, group, corr.dlr)
+        attrs = handle[group].attrs
+        if method == "GWEDMFT":
+            attrs["static_convention"] = 4
+        else:
+            attrs["hartree_scheme"] = "lattice"
+        if saved is not None:
+            attrs["boson_causal_projection"] = saved
+
+    run = getattr(corr, method)
+    if requested == (True if saved is None else saved):
+        run()
+        assert stack.ImpurityAction.instances
+    else:
+        original = Path(corr.hdf5path).read_bytes()
+        with pytest.raises(RuntimeError, match="BosonCausalProjection changed.*new Prefix"):
+            run()
+        assert Path(corr.hdf5path).read_bytes() == original
+        assert not stack.ImpurityAction.instances

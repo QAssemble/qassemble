@@ -827,6 +827,9 @@ class CTQMC(object):
             self._write_sigimp_guard_diagnostics(iter, guard_diag)
 
             if self._use_dyn():
+                causal_projection = self._control_bool(
+                    "BosonCausalProjection", "boson_causal_projection", default=True
+                )
                 self.chi = Chi(
                     crystal=self.crystal,
                     dlr=self.dlr,
@@ -839,6 +842,7 @@ class CTQMC(object):
                     equiv_average=self._control_bool(
                         "ChiEquivAverage", "chi_equiv_average", default=False
                     ),
+                    causal_projection=causal_projection,
                 )
                 self.pimp = PImp(
                     crystal=self.crystal,
@@ -851,6 +855,7 @@ class CTQMC(object):
                     hdf5file=self.hdf5file,
                     group=self.group,
                     iteration=iter,
+                    causal_projection=causal_projection,
                 )
                 self._mix_pimp(iter)
                 self.wimp = WImp(

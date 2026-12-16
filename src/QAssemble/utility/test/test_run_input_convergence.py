@@ -56,6 +56,34 @@ def test_input_boson_symmetry(monkeypatch, tmp_path, extra, expected):
     assert runner.control["ft"]["symmetry"] is expected
 
 
+@pytest.mark.parametrize("extra, expected", [
+    ("", True),
+    ("'BosonCausalProjection': 'False',", False),
+    ("'BosonCausalProjection': False,", False),
+])
+def test_input_boson_causal_projection(monkeypatch, tmp_path, extra, expected):
+    monkeypatch.chdir(tmp_path)
+    _write_minimal_input(tmp_path / "input.ini", extra, method="gw+edmft")
+    runner = object.__new__(Run)
+    runner.ReadInput()
+    assert runner.control["run"]["BosonCausalProjection"] is expected
+    assert runner.control["run"]["boson_causal_projection"] is expected
+
+
+@pytest.mark.parametrize("method", ["edmft", "gw+edmft"])
+def test_restart_boson_causal_projection_uses_checkpoint_policy(monkeypatch, tmp_path, method):
+    monkeypatch.chdir(tmp_path)
+    ini = tmp_path / "input.ini"
+    runner = object.__new__(Run)
+    _write_minimal_input(ini, "'BosonCausalProjection': True,", method=method)
+    runner.ReadInput()
+
+    _write_minimal_input(ini, "'Mode': 'Restart', 'BosonCausalProjection': 'True',", method=method)
+    runner.ReadInput()
+
+    assert runner.control["run"]["BosonCausalProjection"] is True
+
+
 @pytest.mark.parametrize("extra,expected", [
     ("", False),
     ("'ChiEquivAverage': True,", True),

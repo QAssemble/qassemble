@@ -1,11 +1,14 @@
 import warnings
+from importlib import import_module
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from QAssemble.BLatDyn import BLatDyn
-from QAssemble.BLocDyn import BLocDyn
+from QAssemble.BLocDyn import BLocDyn, BWeiss, Chi, PImp, WLoc
 from QAssemble.Crystal import Crystal
+from QAssemble.Projector import Projector
 from QAssemble.utility.Causal import (
     BosonPoleQPProjector,
     CausalBosonProjector,
@@ -48,6 +51,89 @@ def _two_orbital_crystal():
             "KGrid": [2, 1, 1],
         }
     )
+
+
+def test_local_projection_disabled_returns_exact_uniform_fit():
+    dlr = _boson_dlr()
+    local = BLocDyn(_two_orbital_crystal(), dlr, projector=None)
+    nu = dlr.MatsubaraBosonUniform()
+    static = np.array([[0.5, 0.2j], [-0.2j, 0.3]])[:, :, None, None]
+    weights = np.array([[-0.2, 0.1 + 0.05j], [0.1 - 0.05j, -0.3]])[:, :, None, None]
+    raw = static[..., None] + weights[..., None] / (1 + nu**2)
+    moment, high = local.Moment(raw, grid="uniform", oddzero=True)
+    tail = np.concatenate((np.zeros_like(high)[..., None], moment), axis=-1)
+    expected = dlr.MatsubaraUniformGrid2DLR(
+        raw - high[..., None], omega=nu, sign=1, tail=tail, highzero=True, oddzero=True,
+    ) + high[..., None]
+    assert np.any(expected[0, 1].imag != 0)
+
+    local.causal_projection = False
+    result = local.CausalProjection(raw, grid="uniform", oddzero=True)
+
+    assert result.flags.f_contiguous
+    assert result.tobytes() == expected.tobytes()
+    assert local._projection_cstatic.tobytes() == high.tobytes()
+    assert local._projection_c2.tobytes() == (-moment[..., 1]).tobytes()
+
+
+def test_local_projection_switch_changes_only_enabled_noncausal_input(kplus_dlr):
+    local = BLocDyn(_single_band_crystal(), kplus_dlr, projector=None)
+    projector = _boson(kplus_dlr, coefficient_sign=1)
+    weights = np.ones(projector.rank)
+    weights[projector.rank // 2] = -1.0
+    raw = (projector.kernel @ weights).astype(complex).reshape(1, 1, 1, 1, -1)
+    options = dict(coefficient_sign=1, oddzero=True, highzero=True)
+
+    enabled = local.CausalProjection(raw, **options)
+    local.causal_projection = False
+    disabled = local.CausalProjection(raw, **options)
+
+    assert np.max(np.abs(enabled - raw)) > 1e-6
+    assert disabled.tobytes() == raw.tobytes()
+
+
+def _build_local_bosons(directory, **projection_options):
+    dlr = DLR({"beta": 20.0, "cutoff": 8.0})
+    crystal = _single_band_crystal()
+    projector = Projector(
+        basisindex=crystal._basis_index, impdict={"1": [[[0, 0]]]},
+        equiv={"1": np.ones((1, 1), dtype=int)},
+    )
+    key = "1"
+    args = dict(
+        crystal=crystal, dlr=dlr, projector=projector, key=key,
+        hdf5file=str(directory / "local_bosons.h5"), group="gwedmft", iteration=1,
+        **projection_options,
+    )
+    bare = np.full((1, 1, 1, 1), 4.0)
+    screened = bare[..., None] + 0.05 - 0.4 / (dlr.nu**2 + 0.7**2)
+    wloc = WLoc(**args, wlat=screened[..., None, :], vloc=bare, causal=True)
+    bweiss = BWeiss(
+        **args, vloc=SimpleNamespace(vproj={key: bare}), w=wloc, static_fit=True,
+    )
+    bweiss.Mixing({"mix": 0.5, "mixing_method": "linear", "npulay": 5})
+    nu = dlr.MatsubaraBosonUniform()
+    partition = {"occupation-susceptibility-bulla": {"0_0": 0.02 / (nu**2 + 0.9**2)}}
+    chi = Chi(**args, partition=partition)
+    pimp = PImp(**args, chi=chi, utilde=bweiss.f_to_solver_uniform)
+    return chi, pimp, bweiss, wloc
+
+
+def test_local_boson_calculations_skip_projector_when_disabled(monkeypatch, tmp_path):
+    def forbidden(*args, **kwargs):
+        pytest.fail("disabled local boson created a causal projector")
+
+    monkeypatch.setattr(import_module("QAssemble.BLocDyn"), "CausalBosonProjector", forbidden)
+    chi, pimp, bweiss, wloc = _build_local_bosons(tmp_path, causal_projection=False)
+
+    for quantity in (chi, pimp, bweiss, wloc):
+        assert np.all(np.isfinite(quantity.f))
+        assert np.any(quantity.f != 0)
+    for interaction in (bweiss, wloc):
+        assert np.all(np.abs(interaction.cstatic) > 1e-4)
+        np.testing.assert_array_equal(
+            interaction.ct, interaction.F2T(interaction.cf - interaction.cstatic[..., None]),
+        )
 
 
 def _boson_tail_model(freq, coeff):

@@ -273,6 +273,8 @@ class Run:
         control["run"]["u_off_zero"] = control["run"]["UOffZero"]
         control["run"]["BWeissProjectFirst"] = project_first
         control["run"]["bweiss_project_first"] = project_first
+        control["run"]["BosonCausalProjection"] = self._as_bool(ini.get("BosonCausalProjection", True))
+        control["run"]["boson_causal_projection"] = control["run"]["BosonCausalProjection"]
         control["run"]["GWEDMFTConsistentSeed"] = consistent_seed
         control["run"]["gwedmft_consistent_seed"] = consistent_seed
         control["run"]["GWEDMFTInitialBWeiss"] = initial_bweiss
@@ -521,6 +523,10 @@ class Run:
                 elif (method == "gw+edmft" and restarting and key == "Control"
                       and key2 == "GWEDMFTInitialBWeiss"):
                     # ReadInput validates the checkpoint attribute instead.
+                    continue
+                elif (method in ("edmft", "gw+edmft") and restarting and key == "Control"
+                      and key2 == "BosonCausalProjection"):
+                    # CorrelationFunction checks the effective value against the checkpoint.
                     continue
                 elif key not in d1 or key2 not in d1[key] or d1[key][key2] == d2[key][key2]:
                     check.append(1)

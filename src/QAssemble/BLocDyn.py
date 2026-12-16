@@ -56,6 +56,7 @@ class BLocDyn(object):
         self.crystal = crystal
         self.dlr = dlr
         self.projector = projector
+        self.causal_projection = True
 
     def ResolveProblemKey(self, key):
         if self.projector is None:
@@ -542,6 +543,7 @@ class BLocDyn(object):
         ``"dlr"`` (sparse DLR grid, default) or ``"uniform"`` (uniform
         non-negative-frequency grid). The DLR pole basis is unchanged either way;
         uniform output is returned on the DLR grid.
+        With projection disabled, return the DLR fit directly, preserving complex off-diagonals.
 
         Spin-diagonal orbital diagonals ``[iorb, iorb, is_, is_, :]`` are
         projected as scalar channels.  Orbital off-diagonals use the
@@ -610,8 +612,6 @@ class BLocDyn(object):
                     f"match {expected}"
                 )
 
-        _log_available_solvers_once()
-
         # Estimate physical moments on the input grid before interpolation,
         # then pass [high, moment...] explicitly to the projector. Tail-fit
         # sigmas remain forwarded for compatibility; failed hard constraints
@@ -646,6 +646,12 @@ class BLocDyn(object):
                 highzero=True, oddzero=oddzero,
             ) + high[..., None]
 
+        if not self.causal_projection:
+            self._projection_cstatic = np.asfortranarray(high)
+            self._projection_c2 = np.asfortranarray(-moment[..., 1])
+            return np.asfortranarray(arr)
+
+        _log_available_solvers_once()
         proj_nu = np.asarray(self.dlr.nu, dtype=np.float64)
         projector = CausalBosonProjector(
             d=self.dlr.dB,
@@ -929,9 +935,11 @@ class Chi(BLocDyn):
         group : str = None,
         iteration: int = None,
         equiv_average: bool = False,
+        causal_projection: bool = True,
     ):
 
         super().__init__(crystal, dlr, projector)
+        self.causal_projection = bool(causal_projection)
 
         self.key = self.ResolveProblemKey(key)
         self.partition = partition
@@ -1207,9 +1215,12 @@ class Chi(BLocDyn):
 class PImp(BLocDyn):
     component = "pimp"
 
-    def __init__(self, crystal : Crystal, dlr : DLR, projector : Projector, key, chi : Chi = None, utilde = None, control=None, hdf5file : str = None, group : str = None, iteration: int = None):
+    def __init__(self, crystal : Crystal, dlr : DLR, projector : Projector, key,
+                 chi : Chi = None, utilde = None, control=None, hdf5file : str = None,
+                 group : str = None, iteration: int = None, causal_projection: bool = True):
 
         super().__init__(crystal, dlr, projector)
+        self.causal_projection = bool(causal_projection)
 
         self.key = self.ResolveProblemKey(key)
         self.chi = chi
@@ -1396,9 +1407,10 @@ class BWeiss(BLocDyn):
     def __init__(self, crystal : Crystal, dlr : DLR, projector : Projector, key,
                  vloc : VLoc, w = None, p = None,
                  hdf5file : str = None, group : str = None, iteration: int = None, static_fit: bool = False,
-                 uoffzero: bool = False):
+                 uoffzero: bool = False, causal_projection: bool = True):
 
         super().__init__(crystal, dlr, projector)
+        self.causal_projection = bool(causal_projection)
 
         self.key = self.ResolveProblemKey(key)
         self.static_fit = static_fit
@@ -2025,9 +2037,11 @@ class WLoc(BLocDyn):
 
     def __init__(self, crystal : Crystal, dlr : DLR, projector : Projector, key,
                  wlat : np.ndarray = None, vloc : np.ndarray = None,
-                 hdf5file : str = None, group : str = None, iteration: int = None, causal: bool = False):
+                 hdf5file : str = None, group : str = None, iteration: int = None,
+                 causal: bool = False, causal_projection: bool = True):
 
         super().__init__(crystal, dlr, projector)
+        self.causal_projection = bool(causal_projection)
 
         self.causal = causal
         self.cstatic = None

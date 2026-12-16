@@ -434,6 +434,7 @@ class CorrelationFunction(object):
                     hdf5file=hdf5file,
                     group=group,
                     iteration=iter,
+                    causal_projection=self.control["run"].get("BosonCausalProjection", True),
                 )
                 bweiss.Save('bweiss')
                 fweiss, dc_h = self._local_fweiss(
@@ -701,6 +702,7 @@ class CorrelationFunction(object):
                     hdf5file=hdf5file,
                     group=group,
                     iteration=iter,
+                    causal_projection=self.control["run"].get("BosonCausalProjection", True),
                 )
                 bweiss.Mixing(control=self.control["run"])
                 bweiss.Save('bweiss')
@@ -949,6 +951,15 @@ class CorrelationFunction(object):
         )):
             self.conv.CheckCross(a, a=value, name_b=b, b=0.0, kind="scalar", gating=False)
 
+    def _check_boson_causal_projection(self, group, attrs):
+        saved = bool(attrs.get("boson_causal_projection", True))
+        requested = bool(self.control["run"].get("BosonCausalProjection", True))
+        if saved != requested:
+            raise RuntimeError(
+                f"BosonCausalProjection changed for the {group} checkpoint "
+                f"(saved {saved}, requested {requested}). A fresh start with a new Prefix is required."
+            )
+
     def _check_local_restart_basis(self, group):
         if (self.control["run"].get("mode") in ("Auto", "Restart")
                 and os.path.exists(self.hdf5path)):
@@ -961,6 +972,8 @@ class CorrelationFunction(object):
                             "expected 'lattice'. Use FromScratch with a new Prefix."
                         )
                     IO.CheckBasisFingerprint(handle, group, self.dlr)
+                    if group == "edmft":
+                        self._check_boson_causal_projection(group, handle[group].attrs)
 
     def _local_resume_iteration(self, group, keys, itermax):
         restarting = self.control["run"].get("mode") in ("Auto", "Restart")
@@ -990,6 +1003,10 @@ class CorrelationFunction(object):
                 IO.WriteBasisFingerprint(handle, group, self.dlr)
                 handle[group].attrs["hartree_scheme"] = "lattice"
                 handle[group].attrs["last_complete_iteration"] = 0
+                if group == "edmft":
+                    handle[group].attrs["boson_causal_projection"] = bool(
+                        self.control["run"].get("BosonCausalProjection", True)
+                    )
             elif rewind:
                 handle[group].attrs["last_complete_iteration"] = resume
         return resume
@@ -1209,11 +1226,13 @@ class CorrelationFunction(object):
                             "이전 규약 checkpoint, fresh start 필요."
                         )
                     IO.CheckBasisFingerprint(handle, group, self.dlr)
+                    self._check_boson_causal_projection(group, attrs)
         resume = (IO.LastCompleteIteration(hdf5file, group, problem_keys, itermax)
                   if mode in ("Auto", "Restart") else 0)
         with h5py.File(hdf5file, "a") as handle:
             if mode not in ("Auto", "Restart") or group not in handle:
                 IO.WriteBasisFingerprint(handle, group, self.dlr)
+                handle[group].attrs["boson_causal_projection"] = bool(run.get("BosonCausalProjection", True))
             attrs = handle.require_group(group).attrs
             attrs["static_convention"] = 4
             if not resume:
@@ -1369,6 +1388,7 @@ class CorrelationFunction(object):
                 group=group,
                 iteration=resume,
                 causal=True,
+                causal_projection=self.control["run"].get("BosonCausalProjection", True),
             )
             wloc.Save("wloc")
             wloc_by_key[key] = wloc
@@ -1543,6 +1563,7 @@ class CorrelationFunction(object):
                     iteration=iteration,
                     static_fit=True,
                     uoffzero=uoffzero,
+                    causal_projection=self.control["run"].get("BosonCausalProjection", True),
                 )
                 # The solver uses the bath after mixing and causal projection.
                 logger.info('*** mix dynamic interaction input ***')
@@ -1704,6 +1725,7 @@ class CorrelationFunction(object):
                     group=group,
                     iteration=iteration,
                     causal=True,
+                    causal_projection=self.control["run"].get("BosonCausalProjection", True),
                 )
                 wloc.Save("wloc")
                 gloc_next_by_key[key] = gloc
