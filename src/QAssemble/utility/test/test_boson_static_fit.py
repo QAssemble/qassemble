@@ -37,14 +37,13 @@ def forbid_boson_qp(monkeypatch):
     monkeypatch.setattr(import_module("QAssemble.BLocDyn"), "CausalBosonProjector", forbidden)
 
 
-@pytest.mark.parametrize("project_first", [False, True], ids=["mix-then-fit", "fit-then-mix"])
-def test_bweiss_static_fit_without_qp_preserves_two_iterations(tmp_path, forbid_boson_qp, project_first):
+def test_bweiss_static_fit_without_qp_preserves_two_iterations(tmp_path, forbid_boson_qp):
     dlr, crystal, projector = fixtures()
     v = np.full((1, 1, 1, 1), 4.0)
     vloc = SimpleNamespace(vproj={"1": v})
     path = str(tmp_path / "static_bath.h5")
-    control = dict(BWeissProjectFirst=project_first, mix=0.5, mixing_method="linear", npulay=5)
-    previous_cf = previous_static = None
+    control = dict(mix=0.5, mixing_method="linear", npulay=5)
+    previous_cf = None
 
     for iteration in (1, 2):
         correlated = iteration * (0.02 - 0.1 / (dlr.nu**2 + 0.6**2))
@@ -54,7 +53,7 @@ def test_bweiss_static_fit_without_qp_preserves_two_iterations(tmp_path, forbid_
             static_fit=True, causal_projection=False,
         )
         fit_input = bath.cf.copy()
-        if not project_first and previous_cf is not None:
+        if previous_cf is not None:
             fit_input = 0.5 * (fit_input + previous_cf)
 
         bath.Mixing(control)
@@ -62,14 +61,10 @@ def test_bweiss_static_fit_without_qp_preserves_two_iterations(tmp_path, forbid_
         np.testing.assert_array_equal(bath.raw_uniform, dlr.MatsubaraDLR2UniformGrid(fit_input, sign=1))
         for value in (bath.cf, bath.cstatic, bath.c2_mixed):
             assert np.all(np.isfinite(value))
-        expected_static = bath._projection_cstatic
-        if project_first and previous_static is not None:
-            expected_static = 0.5 * (expected_static + previous_static)
-        np.testing.assert_array_equal(bath.cstatic, expected_static)
-        if not project_first:
-            # The fit changes the raw mixed array, so storing it would fail the history checks.
-            assert bath.projection_delta_abs > 0
-            np.testing.assert_array_equal(bath.c2_mixed, bath._projection_c2)
+        np.testing.assert_array_equal(bath.cstatic, bath._projection_cstatic)
+        # The fit changes the raw mixed array, so storing it would fail the history checks.
+        assert bath.projection_delta_abs > 0
+        np.testing.assert_array_equal(bath.c2_mixed, bath._projection_c2)
 
         with h5py.File(path, "r") as handle:
             mixing = handle["gwedmft/Mixing/1/bweiss"]
@@ -79,7 +74,7 @@ def test_bweiss_static_fit_without_qp_preserves_two_iterations(tmp_path, forbid_
             cache = handle["gwedmft/BWeiss"]
             np.testing.assert_array_equal(cache["bweiss_brd_prev.1"][()], bath.cf)
             np.testing.assert_array_equal(cache["bweiss_cstatic_brd_prev.1"][()], bath.cstatic)
-        previous_cf, previous_static = bath.cf.copy(), bath.cstatic.copy()
+        previous_cf = bath.cf.copy()
 
 
 def test_edmft_bweiss_without_static_fit_or_qp_rebuilds_bath(tmp_path, forbid_boson_qp):
@@ -240,7 +235,9 @@ def test_bweiss_cal_does_not_project(monkeypatch, tmp_path, static_fit, with_p):
 
 
 @pytest.mark.parametrize('static_fit', [False, True])
-def test_bweiss_mix_project_save_roundtrip(monkeypatch, tmp_path, static_fit):
+@pytest.mark.parametrize('control_rates,alpha', [({'mix': 0.5}, 0.5), ({'mix': 0.5, 'mix_u': 0.25}, 0.25)],
+                         ids=['legacy-control', 'mix-u'])
+def test_bweiss_mix_project_save_roundtrip(monkeypatch, tmp_path, static_fit, control_rates, alpha):
     dlr, crystal, projector = fixtures()
     v = np.ones((1, 1, 1, 1)) * 4.0
     path = str(tmp_path / 'bath.h5')
@@ -270,8 +267,8 @@ def test_bweiss_mix_project_save_roundtrip(monkeypatch, tmp_path, static_fit):
         expected_c2_raw = -bath.Moment(raw_src, oddzero=True, **moment_kw)[0][..., 1]
         np.testing.assert_allclose(bath.c2_raw, expected_c2_raw)
         bath.Save('bweiss')
-        mixed_cf = raw_cf if iteration == 1 else 0.5 * (raw_cf + previous_cf)
-        bath.Mixing(dict(mix=.5, mixing_method='linear', npulay=5))
+        mixed_cf = raw_cf if iteration == 1 else alpha * raw_cf + (1 - alpha) * previous_cf
+        bath.Mixing(dict(**control_rates, mixing_method='linear', npulay=5))
         assert len(calls) == iteration
         projected_input, kwargs = calls[-1]
         assert 'enforce_moments' not in kwargs
@@ -314,120 +311,6 @@ def test_bweiss_mix_project_save_roundtrip(monkeypatch, tmp_path, static_fit):
         previous_cf = bath.cf.copy()
         if static_fit:
             previous_static = bath.cstatic.copy()
-
-
-@pytest.mark.parametrize('static_fit', [False, True])
-@pytest.mark.parametrize('mix_u', [None, 0.25], ids=['legacy-control', 'mix-u'])
-def test_bweiss_project_then_mix_roundtrip(monkeypatch, tmp_path, static_fit, mix_u):
-    dlr, crystal, projector = fixtures()
-    v = np.full((1, 1, 1, 1), 4.0)
-    path = str(tmp_path / 'project_first.h5')
-    control = dict(BWeissProjectFirst=True, mix=0.5, mixing_method='linear', npulay=5)
-    if mix_u is not None:
-        control['mix_u'] = mix_u
-    alpha = 0.5 if mix_u is None else mix_u
-    calls = []
-    project = BWeiss.CausalProjection
-
-    def record_projection(self, value, **kwargs):
-        projected = project(self, value, **kwargs)
-        calls.append((value.copy(), projected.copy(), self._projection_cstatic.copy(), kwargs))
-        return projected
-
-    def projection_grid(value):
-        return dlr.MatsubaraDLR2UniformGrid(value, sign=1) if static_fit else value
-
-    monkeypatch.setattr(BWeiss, 'CausalProjection', record_projection)
-    previous_cf = previous_static = None
-    for iteration, amplitude in enumerate((-0.1, 0.2), start=1):
-        # The second raw bath has a moment incompatible with the pole sign.
-        pole = (amplitude / (dlr.nu**2 + 0.6**2))[None, None, None, None, :]
-        w = v[..., None] + pole + (0.02 * iteration if static_fit else 0.0)
-        bath = BWeiss(crystal, dlr, projector, '1',
-                      vloc=SimpleNamespace(vproj={'1': v}), w=w,
-                      static_fit=static_fit, hdf5file=path, group='gwedmft',
-                      iteration=iteration)
-        raw_cf = bath.cf.copy()
-        if iteration == 1:
-            bath.Mixing(control)
-        else:
-            with pytest.warns(RuntimeWarning, match='hard moment constraint infeasible; dropped'):
-                bath.Mixing(control)
-        assert len(calls) == iteration
-        projection_input, projected, projected_static, kwargs = calls[-1]
-        np.testing.assert_array_equal(projection_input, projection_grid(raw_cf))
-        if iteration == 1:
-            assert kwargs['fallback_matrix'] is None
-        else:
-            np.testing.assert_array_equal(kwargs['fallback_matrix'], previous_cf)
-            if static_fit:
-                np.testing.assert_array_equal(kwargs['fallback_static'], previous_static)
-        expected_cf = projected if iteration == 1 else alpha * projected + (1 - alpha) * previous_cf
-        if static_fit:
-            expected_static = (projected_static if iteration == 1
-                               else alpha * projected_static + (1 - alpha) * previous_static)
-            np.testing.assert_array_equal(bath.cstatic, expected_static)
-            np.testing.assert_allclose(bath.ct, bath.F2T(expected_cf - expected_static[..., None]))
-        np.testing.assert_array_equal(bath.cf, expected_cf)
-        np.testing.assert_allclose(bath.f_to_solver, expected_cf + v[..., None])
-        np.testing.assert_allclose(bath._as_dyn_dict('1')['1'], bath.cf_uniform.ravel().real)
-        np.testing.assert_allclose(bath.projection_delta_abs, np.max(np.abs(projected - raw_cf)))
-        np.testing.assert_allclose(bath.projection_delta_rel,
-                                   np.linalg.norm(projected - raw_cf)
-                                   / max(np.linalg.norm(raw_cf), np.finfo(float).eps))
-        grid = 'uniform' if static_fit else 'dlr'
-        moment_kw = dict(grid=grid, highzero=not static_fit)
-        if static_fit:
-            moment_kw.update(tail_points=5, tail_log_spaced=False)
-        expected_c2 = -bath.Moment(projection_grid(expected_cf), oddzero=True, **moment_kw)[0][..., 1]
-        np.testing.assert_allclose(bath.c2_mixed, expected_c2, atol=1e-10)
-
-        bath.Save('bweiss')
-        with h5py.File(path, 'r') as handle:
-            group = handle['gwedmft/BWeiss']
-            name = f'bweiss.{iteration}.1'
-            assert group[name].attrs['projection_order'] == 'project_then_mix'
-            np.testing.assert_array_equal(group[name + '_correlated'][()], expected_cf)
-            np.testing.assert_array_equal(group[name + '_correlated_raw'][()], raw_cf)
-            np.testing.assert_array_equal(group[name + '_to_solver'][()], bath.f_to_solver)
-            np.testing.assert_array_equal(group['bweiss_brd_prev.1'][()], expected_cf)
-            np.testing.assert_array_equal(handle['gwedmft/Mixing/1/bweiss/last'][()], expected_cf)
-            assert group[name + '_c2_mixed'].attrs['stage'] == 'after projection and mixing'
-            assert group[name + '_c2_mixed'].attrs['grid'] == grid
-            np.testing.assert_allclose(group[name + '_c2_mixed'][()], expected_c2, atol=1e-10)
-            if static_fit:
-                assert group[name + '_raw_uniform'].attrs['stage'] == 'before projection and mixing'
-                np.testing.assert_array_equal(group[name + '_raw_uniform'][()], projection_input)
-                np.testing.assert_array_equal(group[name + '_cstatic'][()], expected_static)
-                np.testing.assert_array_equal(group['bweiss_cstatic_brd_prev.1'][()], expected_static)
-        previous_cf, previous_static = bath.cf, bath.cstatic
-
-
-def test_bweiss_project_then_mix_rejects_stale_projection_cache(tmp_path):
-    dlr, crystal, projector = fixtures()
-    v = np.full((1, 1, 1, 1), 4.0)
-    pole = (-0.1 / (dlr.nu**2 + 0.6**2))[None, None, None, None, :]
-    path = str(tmp_path / 'stale_cache.h5')
-    control = dict(BWeissProjectFirst=True, mix=0.5, mixing_method='linear', npulay=5)
-    bath = BWeiss(crystal, dlr, projector, '1',
-                  vloc=SimpleNamespace(vproj={'1': v}), w=v[..., None] + pole,
-                  static_fit=True, hdf5file=path, group='gwedmft', iteration=1)
-    bath.Mixing(control)
-    previous_cf = bath.cf.copy()
-    stale_cf = previous_cf + 0.01
-    bath.WriteBrdPrev('bweiss', stale_cf)
-    bath.iteration = 2
-    bath.w = v[..., None] + 2 * pole
-    bath.Cal()
-
-    with pytest.raises(RuntimeError, match='matching mixing history and projection caches'):
-        bath.Mixing(control)
-
-    with h5py.File(path, 'r') as handle:
-        mixing = handle['gwedmft/Mixing/1/bweiss']
-        np.testing.assert_array_equal(mixing['last'][()], previous_cf)
-        assert mixing.attrs['last_iter'] == 1
-        np.testing.assert_array_equal(handle['gwedmft/BWeiss/bweiss_brd_prev.1'][()], stale_cf)
 
 
 @pytest.mark.parametrize("fallback_call", [3, 4], ids=["x_only", "d_only"])

@@ -1721,29 +1721,8 @@ class BWeiss(BLocDyn):
         """Mix and project the bath used by CTQMC, PImp, and WImp."""
         if self.cf is None:
             return None
-        project_first = control.get("BWeissProjectFirst", False)
         method = control["mixing_method"]
         mix = float(control["mix_u"] if "mix_u" in control else control["mix"])
-        static_fit = getattr(self, "static_fit", False)
-        self.projection_order = "project_then_mix" if project_first else "mix_then_project"
-        previous_static = None
-        if project_first:
-            if str(method).lower() != "linear":
-                raise ValueError("BWeissProjectFirst requires linear mixing")
-            if static_fit and mix < 1.0 and self.iteration > 1:
-                # The presence of last determines whether MixComponent will mix.
-                path = f"{self.group}/Mixing/{self.key}/{self.component}/last"
-                with h5py.File(self.hdf5file, "r") as handle:
-                    last = handle[path][()] if path in handle else None
-                if last is not None:
-                    previous_cf = self.ReadBrdPrev("bweiss", self.cf.shape)
-                    previous_static = self.ReadBrdPrev("bweiss_cstatic", self.cf.shape[:-1])
-                    if previous_static is None or not np.array_equal(last, previous_cf):
-                        raise RuntimeError(
-                            "BWeissProjectFirst requires matching mixing history and "
-                            f"projection caches for {self.key} at iteration {self.iteration}"
-                        )
-            self.cf = self._ProjectBath(self.cf)
 
         self.cf = super().Mixing(
             iter=self.iteration,
@@ -1754,18 +1733,11 @@ class BWeiss(BLocDyn):
             npulay=int(control["npulay"]),
             key=self.key,
         )
-        if project_first:
-            if previous_static is not None:
-                self.cstatic = mix * self.cstatic + (1.0 - mix) * previous_static
-            if static_fit:
-                self.WriteBrdPrev("bweiss_cstatic", self.cstatic)
-            self.c2_mixed = self._BathC2(self.cf)
-        else:
-            self.cf = self._ProjectBath(self.cf)
-            self.c2_mixed = getattr(self, "_projection_c2", None)
-            IO.OverwriteMixingLast(
-                self.hdf5file, self.group, self.key, self.component, self.cf
-            )
+        self.cf = self._ProjectBath(self.cf)
+        self.c2_mixed = getattr(self, "_projection_c2", None)
+        IO.OverwriteMixingLast(
+            self.hdf5file, self.group, self.key, self.component, self.cf
+        )
         self.WriteBrdPrev("bweiss", self.cf)
         v = np.asarray(self.vloc.vproj[self.key], dtype=np.complex128)
         vdyn = np.broadcast_to(v[..., np.newaxis], self.cf.shape)
@@ -1794,8 +1766,6 @@ class BWeiss(BLocDyn):
                 bweiss[fn_write].attrs['is_bare'] = True
             else:
                 IO.CreateDataset(bweiss, fn_write, self.f, dtype=complex)
-                order = getattr(self, "projection_order", "mix_then_project")
-                bweiss[fn_write].attrs['projection_order'] = order
                 IO.CreateDataset(bweiss, fn_write + '_correlated', self.cf, dtype=complex)
                 if getattr(self, "cf_raw", None) is not None:
                     name = fn_write + '_correlated_raw'
@@ -1805,23 +1775,15 @@ class BWeiss(BLocDyn):
                 IO.CreateDataset(bweiss, fn_write + '_correlated_uniform', self.cf_uniform, dtype=complex)
                 if getattr(self, "static_fit", False) and hasattr(self, "raw_uniform"):
                     self._SaveStaticFitDiagnostics(bweiss, fn_write)
-                    bweiss[fn_write + '_raw_uniform'].attrs['stage'] = (
-                        'before projection and mixing' if order == 'project_then_mix'
-                        else 'after mixing, before projection'
-                    )
+                    bweiss[fn_write + '_raw_uniform'].attrs['stage'] = 'after mixing, before projection'
                 for stage in ("raw", "mixed"):
                     c2 = getattr(self, f"c2_{stage}", None)
                     if c2 is not None:
                         name = fn_write + f"_c2_{stage}"
                         IO.CreateDataset(bweiss, name, c2, dtype=complex)
                         bweiss[name].attrs['convention'] = 'Ucorr = c0 + c2/nu^2; C_U = -c2'
-                        if stage == 'raw':
-                            bweiss[name].attrs['stage'] = 'before mixing'
-                        else:
-                            bweiss[name].attrs['stage'] = (
-                                'after projection and mixing' if order == 'project_then_mix'
-                                else 'after mixing, before projection'
-                            )
+                        bweiss[name].attrs['stage'] = ('before mixing' if stage == 'raw'
+                                                      else 'after mixing, before projection')
                         bweiss[name].attrs['grid'] = 'uniform' if getattr(self, 'static_fit', False) else 'dlr'
                 diagnostics = {
                     "denominator_smin": getattr(

@@ -212,7 +212,7 @@ QAssemble/
 | `Control` | `Mix` | Lattice self-consistency mixing. A value of `1.0` disables mixing for both linear and Pulay. |
 | `Control` | `MixSigma` | Impurity self-energy and GW+EDMFT self-energy double-counting mixing, in (0, 1]. Default `0.1`. A value of `1.0` disables mixing for both linear and Pulay. |
 | `Control` | `MixP` | Mixing ratio for impurity polarization, GW+EDMFT polarization double counting, and the GW+EDMFT lattice GW polarization, in (0, 1]. Default `0.1`. A value of `1.0` disables mixing for both linear and Pulay. |
-| `Control` | `MixU` | Bosonic Weiss-field mixing, including its static correction with `BWeissProjectFirst`, in (0, 1]. Default `MixP`. A value of `1.0` disables mixing for both linear and Pulay. |
+| `Control` | `MixU` | Bosonic Weiss-field mixing ratio, in (0, 1]. The field is mixed before projection. Default `MixP`. A value of `1.0` disables mixing for both linear and Pulay. |
 | `Control` | `T` | Temperature in Kelvin |
 | `Control` | `MatsubaraCutOff` | Energy cutoff; both DLR bandwidths use `Lambda = beta * MatsubaraCutOff` |
 | `Control` | `GreenCutoff` | CTQMC Green's-function measurement cutoff in eV; default `MatsubaraCutOff / 100`; finite, positive, in `[pi / beta, MatsubaraCutOff]` |

@@ -116,20 +116,22 @@ def test_input_u_off_zero(monkeypatch, tmp_path, extra, expected):
     assert runner.control["run"]["u_off_zero"] is expected
 
 
-@pytest.mark.parametrize("extra,expected", [
-    ("", False),
-    ("'BWeissProjectFirst': True, 'MixingMethod': 'Linear',", True),
-    ("'BWeissProjectFirst': False,", False),
-    ("'BWeissProjectFirst': 'true', 'MixingMethod': 'linear',", True),
-    ("'BWeissProjectFirst': 'false',", False),
-])
-def test_input_bweiss_project_first(monkeypatch, tmp_path, extra, expected):
+@pytest.mark.parametrize("value,rejected", [(None, False), (False, False), ("false", False),
+                                            (True, True), ("true", True)])
+def test_removed_bweiss_projection_option(monkeypatch, tmp_path, value, rejected):
     monkeypatch.chdir(tmp_path)
-    _write_minimal_input(tmp_path / "input.ini", extra)
+    extra = "'MixingMethod': 'linear',"
+    if value is not None:
+        extra += f" 'BWeissProjectFirst': {value!r},"
+    _write_minimal_input(tmp_path / "input.ini", extra, method="gw+edmft")
     runner = object.__new__(Run)
-    runner.ReadInput()
-    assert runner.control["run"]["BWeissProjectFirst"] is expected
-    assert runner.control["run"]["bweiss_project_first"] is expected
+    if rejected:
+        with pytest.raises(ValueError, match="BWeissProjectFirst was removed.*new Prefix"):
+            runner.ReadInput()
+        assert not (tmp_path / "calc.h5").exists()
+    else:
+        runner.ReadInput()
+        assert (tmp_path / "calc.h5").is_file()
 
 
 @pytest.mark.parametrize("extra,expected", [
@@ -146,17 +148,6 @@ def test_input_gwedmft_consistent_seed(monkeypatch, tmp_path, extra, expected):
     runner.ReadInput()
     assert runner.control["run"]["GWEDMFTConsistentSeed"] is expected
     assert runner.control["run"]["gwedmft_consistent_seed"] is expected
-
-
-@pytest.mark.parametrize("mixing", ["", "'MixingMethod': 'pulay',"])
-def test_input_bweiss_project_first_requires_linear_mixing(
-    monkeypatch, tmp_path, mixing
-):
-    monkeypatch.chdir(tmp_path)
-    _write_minimal_input(tmp_path / "input.ini", f"'BWeissProjectFirst': True, {mixing}")
-    with pytest.raises(ValueError, match="BWeissProjectFirst requires MixingMethod='linear'"):
-        object.__new__(Run).ReadInput()
-    assert not (tmp_path / "calc.h5").exists()
 
 
 @pytest.mark.parametrize(
@@ -333,6 +324,32 @@ def mixing_input(monkeypatch, tmp_path):
         return runner, ini, checkpoint
 
     return create
+
+
+@pytest.mark.parametrize("mode", ["Auto", "Restart", "FromScratch"])
+@pytest.mark.parametrize(
+    "saved_value, enabled",
+    [(True, True), ("true", True), (False, False), ("false", False), (None, False)],
+    ids=["true", "string-true", "false", "string-false", "missing"],
+)
+def test_restart_rejects_removed_bweiss_projection_policy(mixing_input, mode, saved_value, enabled):
+    method = "gw+edmft"
+    rates = "'Mix': 0.3, 'MixP': 0.3,"
+    runner, ini, checkpoint = mixing_input(method, rates)
+    with h5py.File(checkpoint, "a") as handle:
+        handle.create_group("gwedmft")
+        if saved_value is not None:
+            handle["input/Control"]["BWeissProjectFirst"] = saved_value
+    original = checkpoint.read_bytes()
+    _write_minimal_input(ini, rates + f" 'Mode': {mode!r},", method=method)
+
+    if enabled and mode in ("Auto", "Restart"):
+        with pytest.raises(RuntimeError, match="created with BWeissProjectFirst=True.*new Prefix"):
+            runner.ReadInput()
+    else:
+        runner.ReadInput()
+        assert runner.control["run"]["mode"] == mode
+    assert checkpoint.read_bytes() == original
 
 
 @pytest.fixture

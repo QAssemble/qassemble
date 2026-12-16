@@ -105,13 +105,15 @@ class Run:
         control["run"]["mode"]   = ini.get("Mode", "FromScratch")
         mix = control["run"]["mix"] = ini.get("Mix", 0.1)
         mixing_method = ini.get("MixingMethod", "pulay")
-        project_first = self._as_bool(ini.get("BWeissProjectFirst", False))
+        if self._as_bool(ini.pop("BWeissProjectFirst", False)):
+            raise ValueError(
+                "BWeissProjectFirst was removed: U is always mixed then projected. "
+                "Remove the key and start with a new Prefix."
+            )
         consistent_seed = self._as_bool(ini.get("GWEDMFTConsistentSeed", False))
         initial_bweiss = str(ini.get("GWEDMFTInitialBWeiss", "pdc")).lower()
         if initial_bweiss not in {"pdc", "bare", "wloc"}:
             raise ValueError("GWEDMFTInitialBWeiss must be 'pdc', 'bare', or 'wloc'")
-        if project_first and str(mixing_method).lower() != "linear":
-            raise ValueError("BWeissProjectFirst requires MixingMethod='linear'")
 
         mix_rates = {}
         for input_key, run_key in _SPLIT_MIX_KEYS.items():
@@ -128,12 +130,13 @@ class Run:
 
         hdf5file = control["run"]["fn"] + ".h5"
         if os.path.exists(hdf5file):
+            is_restart = control["run"]["mode"] in ("Auto", "Restart")
             missing_mix = {}
             with h5py.File(hdf5file, "r") as file:
                 # The correlation-function constructor writes the init group.
                 legacy_gwedmft = False
                 if (control["run"]["method"] == "gw+edmft"
-                        and control["run"]["mode"] in ("Auto", "Restart")
+                        and is_restart
                         and "gwedmft" in file):
                     gwedmft_attrs = file["gwedmft"].attrs
                     saved_bweiss = gwedmft_attrs.get("gwedmft_initial_bweiss", "pdc")
@@ -147,9 +150,14 @@ class Run:
 
                 input_group = file["input"]
                 d1 = self.Hdf52Dict(input_group)
-                if (control["run"]["method"] in ("dmft", "edmft", "gw+edmft")
-                        and control["run"]["mode"] in ("Auto", "Restart")):
-                    legacy_mix = d1.get("Control", {}).get("Mix", 0.1)
+                saved_control = d1.get("Control", {})
+                if is_restart and self._as_bool(saved_control.get("BWeissProjectFirst", False)):
+                    raise RuntimeError(
+                        "This checkpoint was created with BWeissProjectFirst=True, which was removed. "
+                        "Start with a new Prefix."
+                    )
+                if is_restart and control["run"]["method"] in ("dmft", "edmft", "gw+edmft"):
+                    legacy_mix = saved_control.get("Mix", 0.1)
                     attrs = input_group.attrs
                     saved_mix = {key: float(attrs.get(key, legacy_mix)) for key in mix_rates}
                     if saved_mix != mix_rates:
@@ -271,8 +279,6 @@ class Run:
         control["run"]["chi_equiv_average"] = control["run"]["ChiEquivAverage"]
         control["run"]["UOffZero"] = self._as_bool(ini.get("UOffZero", False))
         control["run"]["u_off_zero"] = control["run"]["UOffZero"]
-        control["run"]["BWeissProjectFirst"] = project_first
-        control["run"]["bweiss_project_first"] = project_first
         control["run"]["BosonCausalProjection"] = self._as_bool(ini.get("BosonCausalProjection", True))
         control["run"]["boson_causal_projection"] = control["run"]["BosonCausalProjection"]
         control["run"]["GWEDMFTConsistentSeed"] = consistent_seed
