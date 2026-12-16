@@ -864,7 +864,7 @@ class CTQMC(object):
                     projector=self.projector,
                     key=key,
                     utilde=self.bweiss.f_to_solver,
-                    polarization=self.pimp.f,
+                    chi=self.chi.f,
                     hdf5file=self.hdf5file,
                     group=self.group,
                     iteration=iter,

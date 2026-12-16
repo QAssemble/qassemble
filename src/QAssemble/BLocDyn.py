@@ -1822,16 +1822,17 @@ class BWeiss(BLocDyn):
 
 
 class WImp(BLocDyn):
+    """Impurity screened interaction from the current susceptibility, U - U chi U."""
 
     def __init__(self, crystal : Crystal, dlr : DLR, projector : Projector, key,
-                 utilde : np.ndarray, polarization : np.ndarray, hdf5file : str = None,
+                 utilde : np.ndarray, chi : np.ndarray, hdf5file : str = None,
                  group : str = None, iteration: int = None):
 
         super().__init__(crystal, dlr, projector)
 
         self.key = self.ResolveProblemKey(key)
         self.utilde = utilde
-        self.polarization = polarization
+        self.chi = chi
         self.hdf5file = hdf5file
         self.group = group
         self.subgroup = self.__class__.__name__
@@ -1842,7 +1843,18 @@ class WImp(BLocDyn):
         self.Cal()
 
     def Cal(self):
-        self.f = self.Dyson(self.utilde, self.polarization)
+        utilde = np.asarray(self.utilde, dtype=np.complex128)
+        chi = np.asarray(self.chi, dtype=np.complex128)
+        if chi.shape != utilde.shape:
+            raise ValueError(f"WImp chi shape {chi.shape} must match utilde shape {utilde.shape}")
+        norb, _, ns, _, nfreq = utilde.shape
+        dim = norb * ns
+        # Match the orbital-spin row and column ordering in Dyson._solve_bosonic.
+        u_blocks = np.moveaxis(utilde, (0, 1, 2, 3), (-4, -2, -3, -1)).reshape(nfreq, dim, dim)
+        chi_blocks = np.moveaxis(chi, (0, 1, 2, 3), (-4, -2, -3, -1)).reshape(nfreq, dim, dim)
+        screened = u_blocks - u_blocks @ chi_blocks @ u_blocks
+        screened = screened.reshape(nfreq, norb, ns, norb, ns)
+        self.f = np.asfortranarray(np.moveaxis(screened, (-4, -2, -3, -1), (0, 1, 2, 3)))
         self.f_uniform = np.asfortranarray(
             self.dlr.MatsubaraDLR2UniformGrid(self.f, sign=1)
         )
