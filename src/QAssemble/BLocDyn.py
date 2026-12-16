@@ -546,12 +546,11 @@ class BLocDyn(object):
         With projection disabled, return the DLR fit directly, preserving complex off-diagonals.
 
         Spin-diagonal orbital diagonals ``[iorb, iorb, is_, is_, :]`` are
-        projected as scalar channels.  Orbital off-diagonals use the
-        FullGWEDMFT-style X combination: project
-        ``X_ij = f_ii_out + f_ij_raw + f_ji_raw + f_jj_out`` for the
-        ``O_i + O_j`` autocorrelation, then recover
-        ``f_ij = (X_ij - f_ii - f_jj) / 2`` using those same projected diagonals.
-        Structural zero cross channels bypass X projection and remain exactly zero.
+        projected as scalar channels. For an orbital pair, project the raw sums
+        ``X = f_ii + f_ij + f_ji + f_jj`` and ``D = f_ii + f_jj`` through the
+        same scalar projection ``Pi``. The off-diagonal is
+        ``Re[Pi(X) - Pi(D)] / 2``. Structural zero cross channels bypass the
+        pair projections and remain exactly zero.
         The off-diagonal imaginary part, including any imaginary static
         ``c0``, is dropped; the returned off-diagonal is real-symmetric and the
         lower triangle is filled by conjugation.  The frequency-independent
@@ -564,20 +563,17 @@ class BLocDyn(object):
         QP retries without moment equalities. Solver failure uses
         previous-iteration data when supplied, otherwise a clipped fit (or the
         raw channel if that fit degenerates).
-        On X-only failure, previous-iteration X is combined with the current
-        selected diagonals.
+        The X and D channels select their fallbacks independently.
 
         ``fallback_matrix`` supplies the previous iteration's projected data on
         the DLR output grid (shape ``(norb, norb, ns, ns, len(self.dlr.nu))``);
         when a component's QP fails outright, its channel from this matrix is
         returned instead of the clipped fallback.
 
-        Known limitations carried over from causal_boson.py: there is no
-        matrix-level PSD enforcement.  The X trick only constrains the
-        ``O_i + O_j`` direction; the complementary
-        ``f_ii - f_ij - f_ji + f_jj`` direction is still unconstrained.  The
-        dynamic part of the output is purely real, and spin off-diagonal blocks
-        are copied unchanged.
+        The QP constrains scalar channels. Recombining the separately projected
+        diagonals with the recovered off-diagonal can give a different
+        ``O_i + O_j`` channel from ``Pi(X)``. Spin off-diagonal blocks are
+        copied unchanged.
         """
 
         nu = self._ResolveCausalGrid(grid)
@@ -666,6 +662,31 @@ class BLocDyn(object):
             tail_tol=tail_tol,
             raise_on_failure=True,
         )
+
+        def project_pair_channel(target, fit, previous, previous_static):
+            # Fit both sums with the cross-channel Hermitian tail convention.
+            pair = np.zeros((2, 2, 1, 1, fit.size), dtype=np.complex128)
+            pair[0, 1, 0, 0, :] = pair[1, 0, 0, 0, :] = fit
+            pair_moment, pair_high, pair_sigma = self.Moment(
+                pair, grid=grid, oddzero=oddzero, highzero=highzero,
+                return_sigma=True,
+                tail_points=tail_points, tail_log_spaced=tail_log_spaced,
+            )
+            c0 = complex(pair_high[0, 1, 0, 0])
+            tail_coeffs = np.empty(4, dtype=float)
+            tail_coeffs[0] = 0.0
+            tail_coeffs[1:] = np.real(pair_moment[0, 1, 0, 0, :])
+            fallback = previous - c0 if previous is not None else None
+            projected = ProjectBosonComponentWithFallback(
+                projector, target - c0, tail_coeffs,
+                tail_sigma=pair_sigma[0, 1, 0, 0, :], fallback_channel=fallback,
+            ) + c0
+            if previous_static is not None and fallback is not None and np.allclose(
+                projected, fallback + c0, rtol=64 * np.finfo(float).eps, atol=0.0,
+            ):
+                c0 = previous_static
+            return projected, c0
+
         out = np.array(arr, dtype=np.complex128, copy=True, order='F')
         out_static = high.copy()
         for is_ in range(ns):
@@ -698,15 +719,6 @@ class BLocDyn(object):
                 ):
                     out_static[iorb, iorb, is_, is_] = fallback_static[iorb, iorb, is_, is_]
 
-            diagonal_uniform = None
-            if grid == "uniform":
-                diagonal_uniform = [
-                    self.dlr.MatsubaraDLR2UniformGrid(
-                        out[i:i + 1, i:i + 1, is_:is_ + 1, is_:is_ + 1, :],
-                        sign=1, method="interp",
-                    )[0, 0, 0, 0, :]
-                    for i in range(norb)
-                ]
             for iorb in range(norb):
                 for jorb in range(iorb + 1, norb):
                     if all(
@@ -720,71 +732,36 @@ class BLocDyn(object):
                         out[iorb, jorb, is_, is_, :] = 0
                         out[jorb, iorb, is_, is_, :] = 0
                         continue
-                    x_target = (
-                        out[iorb, iorb, is_, is_, :]
-                        + arr[iorb, jorb, is_, is_, :]
-                        + arr[jorb, iorb, is_, is_, :]
-                        + out[jorb, jorb, is_, is_, :]
-                    )
-                    x_fit = x_target if grid == "dlr" else (
-                        diagonal_uniform[iorb] + raw[iorb, jorb, is_, is_, :]
-                        + raw[jorb, iorb, is_, is_, :] + diagonal_uniform[jorb]
-                    )
-                    # Fit the new X directly, preserving Moment's cross-channel
-                    # Hermitian convention and its own tail-fit uncertainty.
-                    xarr = np.zeros((2, 2, 1, 1, x_fit.size), dtype=np.complex128)
-                    xarr[0, 1, 0, 0, :] = xarr[1, 0, 0, 0, :] = x_fit
-                    xmoment, xhigh, xsigma = self.Moment(
-                        xarr, grid=grid, oddzero=oddzero, highzero=highzero,
-                        return_sigma=True,
-                        tail_points=tail_points, tail_log_spaced=tail_log_spaced,
-                    )
-                    c0x = complex(xhigh[0, 1, 0, 0])
-                    tail_coeffs = np.empty(4, dtype=float)
-                    tail_coeffs[0] = 0.0
-                    tail_coeffs[1:] = np.real(xmoment[0, 1, 0, 0, :])
-                    if fallback_matrix is not None:
-                        x_fallback = (
-                            fallback_matrix[iorb, iorb, is_, is_, :]
-                            + fallback_matrix[iorb, jorb, is_, is_, :]
-                            + fallback_matrix[jorb, iorb, is_, is_, :]
-                            + fallback_matrix[jorb, jorb, is_, is_, :]
-                        ) - c0x
+                    ii = (iorb, iorb, is_, is_)
+                    jj = (jorb, jorb, is_, is_)
+                    ij = (iorb, jorb, is_, is_)
+                    ji = (jorb, iorb, is_, is_)
+                    d_target = arr[ii] + arr[jj]
+                    x_target = d_target + (arr[ij] + arr[ji])
+                    if grid == "uniform":
+                        d_fit = raw[ii] + raw[jj]
+                        x_fit = d_fit + (raw[ij] + raw[ji])
                     else:
-                        x_fallback = None
-                    # If X falls back after diagonal successes, the recovered
-                    # off-diagonal mixes previous-iteration X with current
-                    # projected diagonals; this is intentional.
-                    x_projected = ProjectBosonComponentWithFallback(
-                        projector,
-                        x_target - c0x,
-                        tail_coeffs,
-                        tail_sigma=xsigma[0, 1, 0, 0, :],
-                        fallback_channel=x_fallback,
-                    ) + c0x
-                    projected = 0.5 * (
-                        x_projected
-                        - out[iorb, iorb, is_, is_, :]
-                        - out[jorb, jorb, is_, is_, :]
+                        d_fit, x_fit = d_target, x_target
+
+                    d_fallback = x_fallback = d_fallback_static = x_fallback_static = None
+                    if fallback_matrix is not None:
+                        d_fallback = fallback_matrix[ii] + fallback_matrix[jj]
+                        x_fallback = d_fallback + (fallback_matrix[ij] + fallback_matrix[ji])
+                        if fallback_static is not None:
+                            d_fallback_static = fallback_static[ii] + fallback_static[jj]
+                            x_fallback_static = d_fallback_static + (fallback_static[ij] + fallback_static[ji])
+
+                    x_projected, x_static = project_pair_channel(
+                        x_target, x_fit, x_fallback, x_fallback_static,
                     )
-                    projected = np.real(projected).astype(np.complex128)
-                    out[iorb, jorb, is_, is_, :] = projected
-                    out[jorb, iorb, is_, is_, :] = np.conj(projected)
-                    x_static = c0x
-                    if fallback_static is not None and x_fallback is not None and np.allclose(
-                        x_projected, x_fallback + c0x,
-                        rtol=64 * np.finfo(float).eps, atol=0.0,
-                    ):
-                        x_static = (fallback_static[iorb, iorb, is_, is_]
-                                    + fallback_static[iorb, jorb, is_, is_]
-                                    + fallback_static[jorb, iorb, is_, is_]
-                                    + fallback_static[jorb, jorb, is_, is_])
-                    selected_static = 0.5 * np.real(
-                        x_static - out_static[iorb, iorb, is_, is_]
-                        - out_static[jorb, jorb, is_, is_]
+                    d_projected, d_static = project_pair_channel(
+                        d_target, d_fit, d_fallback, d_fallback_static,
                     )
-                    out_static[iorb, jorb, is_, is_] = selected_static
-                    out_static[jorb, iorb, is_, is_] = selected_static
+                    projected = (0.5 * np.real(x_projected - d_projected)).astype(np.complex128)
+                    out[ij] = projected
+                    out[ji] = np.conj(projected)
+                    out_static[ij] = out_static[ji] = 0.5 * np.real(x_static - d_static)
 
 
         self._projection_cstatic = np.asfortranarray(out_static)

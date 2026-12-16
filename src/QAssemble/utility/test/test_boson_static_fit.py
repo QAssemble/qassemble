@@ -430,24 +430,34 @@ def test_bweiss_project_then_mix_rejects_stale_projection_cache(tmp_path):
         np.testing.assert_array_equal(handle['gwedmft/BWeiss/bweiss_brd_prev.1'][()], stale_cf)
 
 
-def test_x_only_fallback_tracks_selected_static_and_leaves_no_tau_constant(monkeypatch):
+@pytest.mark.parametrize("fallback_call", [3, 4], ids=["x_only", "d_only"])
+def test_pair_fallback_tracks_selected_static_and_leaves_no_tau_constant(monkeypatch, fallback_call):
     import importlib
-    module=importlib.import_module('QAssemble.BLocDyn')
-    dlr,crystal,projector=fixtures()
-    local=BLocDyn(crystal,dlr,projector)
-    current=np.array([[1.,.2],[.2,2.]])[:,:,None,None]
-    previous=np.array([[3.,.4],[.4,4.]])[:,:,None,None]
-    raw=np.broadcast_to(current[...,None],(2,2,1,1,len(dlr.MatsubaraBosonUniform()))).copy()
-    fallback=np.broadcast_to(previous[...,None],(2,2,1,1,len(dlr.nu))).copy()
-    calls=[]
-    def select(projector,target,tail,**kwargs):
+
+    module = importlib.import_module("QAssemble.BLocDyn")
+    dlr, crystal, projector = fixtures()
+    local = BLocDyn(crystal, dlr, projector)
+    current = np.array([[1.0, 0.2], [0.2, 2.0]])[:, :, None, None]
+    previous = np.array([[3.0, 0.4], [0.4, 4.0]])[:, :, None, None]
+    raw = np.repeat(current[..., None], len(dlr.MatsubaraBosonUniform()), axis=-1)
+    fallback = np.repeat(previous[..., None], len(dlr.nu), axis=-1)
+    calls = []
+
+    def select(projector, target, tail, **kwargs):
         calls.append(target)
-        return kwargs['fallback_channel'] if len(calls)==3 else target
-    monkeypatch.setattr(module,'ProjectBosonComponentWithFallback',select)
-    out=local.CausalProjection(raw,grid='uniform',oddzero=True,highzero=False,
-                              tail_points=5,tail_log_spaced=False,
-                              fallback_matrix=fallback,fallback_static=previous)
-    assert len(calls)==3
-    np.testing.assert_allclose(out[0,1],2.4,atol=1e-12)
-    np.testing.assert_allclose(local._projection_cstatic[0,1],2.4,atol=1e-12)
-    np.testing.assert_allclose(local.F2T(out-local._projection_cstatic[...,None]),0.,atol=1e-8)
+        return kwargs["fallback_channel"] if len(calls) == fallback_call else target
+
+    monkeypatch.setattr(module, "ProjectBosonComponentWithFallback", select)
+    out = local.CausalProjection(
+        raw, grid="uniform", oddzero=True, highzero=False,
+        tail_points=5, tail_log_spaced=False, fallback_matrix=fallback, fallback_static=previous,
+    )
+
+    assert len(calls) == 4
+    x_static = previous.sum() if fallback_call == 3 else current.sum()
+    d_static = np.trace(previous if fallback_call == 4 else current)[0, 0]
+    expected = 0.5 * np.real(x_static - d_static)
+    for i, j in ((0, 1), (1, 0)):
+        np.testing.assert_allclose(out[i, j], expected, atol=1e-12)
+        np.testing.assert_allclose(local._projection_cstatic[i, j], expected, atol=1e-12)
+    np.testing.assert_allclose(local.F2T(out - local._projection_cstatic[..., None]), 0.0, atol=1e-8)

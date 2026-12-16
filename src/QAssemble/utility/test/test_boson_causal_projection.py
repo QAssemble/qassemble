@@ -682,7 +682,14 @@ def test_boson_loc_offdiagonal_roundtrips_real_drops_imaginary_static():
     )
 
 
-def test_boson_loc_offdiagonal_x_identity_on_uniform_grid():
+def _pair_tail(local, samples, **fit_options):
+    pair = np.zeros((2, 2, 1, 1, samples.size), dtype=complex)
+    pair[0, 1, 0, 0] = pair[1, 0, 0, 0] = samples
+    moment, high, sigma = local.Moment(pair, return_sigma=True, **fit_options)
+    return high[0, 1, 0, 0], np.r_[0.0, moment[0, 1, 0, 0].real], sigma[0, 1, 0, 0]
+
+
+def test_boson_loc_offdiagonal_x_minus_d_on_uniform_grid():
     crystal = _two_orbital_crystal()
     dlr = _boson_dlr()
     verifier = _BosonVerifier(dlr)
@@ -706,57 +713,52 @@ def test_boson_loc_offdiagonal_x_identity_on_uniform_grid():
     local = BLocDyn(crystal, dlr, projector=None)
     out = local.CausalProjection(local_values, grid="uniform")
 
-    out_uniform = dlr.MatsubaraDLR2UniformGrid(out, sign=1, method="interp")
-    xarr = np.zeros_like(local_values, dtype=np.complex128, order="F")
-    xarr[0, 1, 0, 0, :] = (
-        out_uniform[0, 0, 0, 0, :]
-        + local_values[0, 1, 0, 0, :]
-        + local_values[1, 0, 0, 0, :]
-        + out_uniform[1, 1, 0, 0, :]
-    )
-    xarr[1, 0, 0, 0, :] = xarr[0, 1, 0, 0, :]
-    xmoment, xhigh, xsigma = local.Moment(
-        xarr, grid="uniform", return_sigma=True
-    )
     raw_moment, raw_high = local.Moment(local_values, grid="uniform")
     raw_tail = np.concatenate((np.zeros_like(raw_high)[..., None], raw_moment), axis=-1)
     # Match the static split and supplied tail used by CausalProjection.
     raw_dlr = dlr.MatsubaraUniformGrid2DLR(
         local_values - raw_high[..., None], omega=nu_uniform, sign=1, tail=raw_tail
     ) + raw_high[..., None]
-    x_target = (out[0, 0, 0, 0] + raw_dlr[0, 1, 0, 0]
-                + raw_dlr[1, 0, 0, 0] + out[1, 1, 0, 0])
-    c0x = complex(xhigh[0, 1, 0, 0])
-    tail = np.empty(4, dtype=float)
-    tail[0] = 0.0
-    tail[1:] = np.real(xmoment[0, 1, 0, 0, :])
-    projector = CausalBosonProjector(
-        d=dlr.dB,
-        beta=dlr.beta,
-        fit_omega=dlr.nu,
-        coefficient_sign=-1,
-        reflection_symmetry=True,
-        max_iter=100000,
-        constraint_tol=1.0e-8,
-        fit_tol=1.0e-6,
-        tail_tol=1.0e-1,
-        raise_on_failure=True,
-    )
+    d_target = np.trace(raw_dlr[:, :, 0, 0])
+    x_target = d_target + (raw_dlr[0, 1, 0, 0] + raw_dlr[1, 0, 0, 0])
+    d_fit = dyn0 + 0.3 + (dyn1 + 0.1)
+    x_fit = d_fit + (local_values[0, 1, 0, 0] + local_values[1, 0, 0, 0])
+    projector = _boson(dlr, constraint_tol=1e-8, raise_on_failure=True)
+    c0x, tail_x, sigma_x = _pair_tail(local, x_fit, grid="uniform")
+    c0d, tail_d, sigma_d = _pair_tail(local, d_fit, grid="uniform")
     x_projected = ProjectBosonComponentWithFallback(
-        projector,
-        x_target - c0x,
-        tail,
-        tail_sigma=xsigma[0, 1, 0, 0, :],
+        projector, x_target - c0x, tail_x, tail_sigma=sigma_x,
     ) + c0x
+    d_projected = ProjectBosonComponentWithFallback(
+        projector, d_target - c0d, tail_d, tail_sigma=sigma_d,
+    ) + c0d
 
     np.testing.assert_allclose(
-        2.0 * out[0, 1, 0, 0, :] + out[0, 0, 0, 0, :] + out[1, 1, 0, 0, :],
-        x_projected,
-        atol=2.0e-6,
+        out[0, 1, 0, 0], 0.5 * (x_projected - d_projected).real, atol=2e-6,
     )
+    assert local._projection_cstatic[0, 1, 0, 0] == pytest.approx(0.5 * (c0x - c0d).real)
     np.testing.assert_allclose(
         out[1, 0, 0, 0, :], np.conj(out[0, 1, 0, 0, :]), atol=1.0e-13
     )
+
+
+@pytest.mark.parametrize("grid", ["dlr", "uniform"])
+def test_causal_pole_pair_recovers_original_real_offdiagonal(kplus_dlr, grid):
+    dlr = kplus_dlr
+    local = BLocDyn(_two_orbital_crystal(), dlr, projector=None)
+    projector = _boson(dlr)
+    weights = np.zeros(projector.rank)
+    pole = np.flatnonzero(dlr.dB.get_dlr_frequencies() > 0)[0]
+    weights[pole] = -0.1
+    nu = dlr.nu if grid == "dlr" else dlr.MatsubaraBosonUniform()
+    amplitude = np.array([[1.0, 0.25], [0.25, 0.8]])[:, :, None, None, None]
+    raw = amplitude * (projector._frequency_kernel(nu) @ weights)
+    expected = 0.25 * (projector.kernel @ weights)
+
+    out = local.CausalProjection(raw, grid=grid, oddzero=True, highzero=True)
+
+    np.testing.assert_allclose(out[0, 1, 0, 0], expected.real, rtol=0, atol=2e-6)
+    np.testing.assert_array_equal(out[1, 0, 0, 0], out[0, 1, 0, 0].conj())
 
 
 def test_boson_uniform_expansion_uses_transposed_conjugate():
@@ -1169,16 +1171,15 @@ def test_boson_loc_positive_chi_offdiag_x_path_preserves_input():
     )
 
 
-@pytest.mark.parametrize("failure", ["all", "x_only"])
-def test_boson_loc_offdiagonal_fallback_uses_x_combination(monkeypatch, failure):
+@pytest.mark.parametrize("failure", ["all", "x_only", "d_only"])
+def test_boson_loc_offdiagonal_falls_back_per_pair_channel(monkeypatch, failure):
     crystal = _two_orbital_crystal()
     dlr = _boson_dlr()
     verifier = _BosonVerifier(dlr)
-    norb = len(crystal.bind)
     nfreq = len(dlr.nu)
     base = _causal_coefficients(verifier)
 
-    values = np.zeros((norb, norb, 1, 1, nfreq), dtype=np.complex128, order="F")
+    values = np.zeros((2, 2, 1, 1, nfreq), dtype=np.complex128, order="F")
     values[0, 0, 0, 0, :] = verifier.reconstruct(base) + 0.2
     values[1, 1, 0, 0, :] = verifier.reconstruct(0.8 * base) + 0.1
     values[0, 1, 0, 0, :] = verifier.reconstruct(0.2 * base) + 0.05
@@ -1189,36 +1190,36 @@ def test_boson_loc_offdiagonal_fallback_uses_x_combination(monkeypatch, failure)
     fallback[1, 1, 0, 0, :] = verifier.reconstruct(0.6 * base) + 0.4
     fallback[0, 1, 0, 0, :] = verifier.reconstruct(0.1 * base) + (0.25 - 0.3j)
     fallback[1, 0, 0, 0, :] = np.conj(fallback[0, 1, 0, 0, :])
+    fallback_static = np.array([[0.7, 0.25 - 0.3j], [0.25 + 0.3j, 0.4]])[:, :, None, None]
 
-    original = CausalBosonProjector.project
+    fail_calls = {"all": {1, 2, 3, 4}, "x_only": {3}, "d_only": {4}}[failure]
     calls = []
+
     def fail_selected(self, target, **kwargs):
         calls.append(target.copy())
-        if failure == "all" or len(calls) == norb + 1:
+        if len(calls) in fail_calls:
             raise RuntimeError("forced QP failure")
-        return original(self, target, **kwargs)
+        return target.copy()
+
     monkeypatch.setattr(CausalBosonProjector, "project", fail_selected)
     local = BLocDyn(crystal, dlr, projector=None)
     with pytest.warns(RuntimeWarning, match="previous iteration"):
-        out = local.CausalProjection(values, fallback_matrix=fallback)
+        out = local.CausalProjection(values, fallback_matrix=fallback, fallback_static=fallback_static)
 
-    expected_offdiag = 0.5 * (
-        fallback[0, 0, 0, 0, :]
-        + fallback[0, 1, 0, 0, :]
-        + fallback[1, 0, 0, 0, :]
-        + fallback[1, 1, 0, 0, :]
-        - out[0, 0, 0, 0, :]
-        - out[1, 1, 0, 0, :]
-    )
-    if failure == "all":
-        np.testing.assert_allclose(out[0, 0, 0, 0, :], fallback[0, 0, 0, 0, :])
-        np.testing.assert_allclose(out[1, 1, 0, 0, :], fallback[1, 1, 0, 0, :])
-    else:
-        assert len(calls) == norb + 1
-        assert not np.allclose(out[0, 0, 0, 0, :], fallback[0, 0, 0, 0, :])
-        assert not np.allclose(out[1, 1, 0, 0, :], fallback[1, 1, 0, 0, :])
-    np.testing.assert_allclose(out[0, 1, 0, 0, :], np.real(expected_offdiag))
-    np.testing.assert_allclose(out[1, 0, 0, 0, :], np.conj(out[0, 1, 0, 0, :]))
+    assert len(calls) == 4
+    raw_x = values[:, :, 0, 0].sum(axis=(0, 1))
+    raw_d = np.trace(values[:, :, 0, 0])
+    x = fallback[:, :, 0, 0].sum(axis=(0, 1)) if 3 in fail_calls else raw_x
+    d = np.trace(fallback[:, :, 0, 0]) if 4 in fail_calls else raw_d
+    c0x = fallback_static.sum() if 3 in fail_calls else _pair_tail(local, raw_x)[0]
+    c0d = np.trace(fallback_static[:, :, 0, 0]) if 4 in fail_calls else _pair_tail(local, raw_d)[0]
+    diag = fallback if failure == "all" else values
+    np.testing.assert_allclose(out[0, 0, 0, 0], diag[0, 0, 0, 0])
+    np.testing.assert_allclose(out[1, 1, 0, 0], diag[1, 1, 0, 0])
+    np.testing.assert_allclose(out[0, 1, 0, 0], 0.5 * (x - d).real)
+    np.testing.assert_array_equal(out[1, 0, 0, 0], out[0, 1, 0, 0].conj())
+    np.testing.assert_allclose(local._projection_cstatic[0, 1, 0, 0], 0.5 * (c0x - c0d).real)
+    assert local._projection_cstatic[1, 0, 0, 0] == local._projection_cstatic[0, 1, 0, 0]
 
 
 def _raise_runtime(*args, **kwargs):
@@ -1499,36 +1500,55 @@ def test_rank_deficient_dlr_certificate_never_falsely_skips():
         assert p.last_solver is not None
 
 
-@pytest.mark.parametrize('grid', ['dlr', 'uniform'])
-def test_x_target_and_tail_use_selected_diagonals(monkeypatch, grid):
+@pytest.mark.parametrize("grid", ["dlr", "uniform"])
+def test_x_and_d_targets_and_tails_use_raw_diagonals(monkeypatch, grid):
     dlr = _boson_dlr()
     local = BLocDyn(_two_orbital_crystal(), dlr, projector=None)
-    nu = dlr.nu if grid == 'dlr' else dlr.MatsubaraBosonUniform()
-    raw = np.zeros((2,2,1,1,len(nu)), dtype=complex)
-    shape = 1 / (1 + nu**2)
-    raw[0,0,0,0] = shape
-    raw[1,1,0,0] = .8*shape
-    raw[0,1,0,0] = raw[1,0,0,0] = .1*shape
+    nu = dlr.nu if grid == "dlr" else dlr.MatsubaraBosonUniform()
+    raw = np.zeros((2, 2, 1, 1, len(nu)), dtype=complex)
+    raw[0, 0, 0, 0] = 0.4 + 1 / (1 + nu**2)
+    raw[1, 1, 0, 0] = 0.2 + 0.8 / (0.5 + nu**2)
+    raw[0, 1, 0, 0] = 0.1j + 0.1 / (2 + nu**2)
+    raw[1, 0, 0, 0] = raw[0, 1, 0, 0].conj()
+    fit_options = dict(grid=grid, oddzero=True, tail_points=5, tail_log_spaced=False)
+    scales = (0.7, 1.3, 0.9, 0.6)
     calls = []
+
     def project(self, target, **kwargs):
         calls.append((target.copy(), kwargs))
-        return target * ([.7,1.3,1.][len(calls)-1])
-    monkeypatch.setattr(CausalBosonProjector, 'project', project)
-    out = local.CausalProjection(raw, grid=grid, oddzero=True, highzero=True)
-    ref_moment, ref_high = local.Moment(raw, grid=grid, oddzero=True, highzero=True)
-    ref_tail = np.concatenate((np.zeros_like(ref_high)[..., None], ref_moment), axis=-1)
-    raw_dlr = raw if grid == 'dlr' else dlr.MatsubaraUniformGrid2DLR(raw, omega=nu, sign=1, oddzero=True, tail=ref_tail)
-    expected = out[0,0,0,0] + raw_dlr[0,1,0,0] + raw_dlr[1,0,0,0] + out[1,1,0,0]
-    assert len(calls) == 3
-    assert not np.allclose(out[0,0,0,0], raw_dlr[0,0,0,0])
-    np.testing.assert_array_equal(calls[2][0], expected)
-    out_fit = out if grid == 'dlr' else dlr.MatsubaraDLR2UniformGrid(out, sign=1, method='interp')
-    x = np.zeros_like(raw)
-    x[0,1,0,0] = x[1,0,0,0] = out_fit[0,0,0,0] + raw[0,1,0,0] + raw[1,0,0,0] + out_fit[1,1,0,0]
-    moment, high, sigma = local.Moment(x, grid=grid, oddzero=True, highzero=True, return_sigma=True)
-    np.testing.assert_array_equal(calls[2][1]['tail_coeffs'][1:], moment[0,1,0,0].real)
-    np.testing.assert_array_equal(calls[2][1]['moment_sigma'], sigma[0,1,0,0,1:3])
-    np.testing.assert_allclose(out[0,1,0,0], raw_dlr[0,1,0,0].real, atol=1e-15, rtol=1e-13)
+        return target * scales[len(calls) - 1]
+
+    monkeypatch.setattr(CausalBosonProjector, "project", project)
+    out = local.CausalProjection(raw, **fit_options)
+
+    moment, high = local.Moment(raw, **fit_options)
+    raw_dlr = raw
+    if grid == "uniform":
+        tail = np.concatenate((np.zeros_like(high)[..., None], moment), axis=-1)
+        raw_dlr = dlr.MatsubaraUniformGrid2DLR(
+            raw - high[..., None], omega=nu, sign=1, oddzero=True, highzero=True, tail=tail,
+        ) + high[..., None]
+
+    assert len(calls) == 4
+    for index in range(2):
+        channel = (index, index, 0, 0)
+        c0 = high[channel]
+        np.testing.assert_array_equal(out[channel], scales[index] * (raw_dlr[channel] - c0) + c0)
+
+    d_fit = np.trace(raw[:, :, 0, 0])
+    cross_fit = raw[0, 1, 0, 0] + raw[1, 0, 0, 0]
+    d_target = np.trace(raw_dlr[:, :, 0, 0])
+    cross_target = raw_dlr[0, 1, 0, 0] + raw_dlr[1, 0, 0, 0]
+    projected = []
+    for index, target, fit in ((2, d_target + cross_target, d_fit + cross_fit), (3, d_target, d_fit)):
+        c0, tail, sigma = _pair_tail(local, fit, **fit_options)
+        recorded_target, kwargs = calls[index]
+        np.testing.assert_array_equal(recorded_target, target - c0)
+        np.testing.assert_array_equal(kwargs["tail_coeffs"], tail)
+        np.testing.assert_array_equal(kwargs["moment_sigma"], sigma[1:3])
+        projected.append(scales[index] * (target - c0) + c0)
+
+    np.testing.assert_array_equal(out[0, 1, 0, 0], 0.5 * (projected[0] - projected[1]).real)
 
 
 @pytest.mark.parametrize('grid', ['dlr', 'uniform'])
@@ -1578,4 +1598,37 @@ def test_structural_zero_guard_requires_all_cross_data_zero(monkeypatch, nonzero
     monkeypatch.setattr(local, 'Moment', moment)
     monkeypatch.setattr(CausalBosonProjector, 'project', project)
     local.CausalProjection(raw)
-    assert len(calls) == 3 and len(fits) == 2
+    assert len(calls) == 4 and len(fits) == 3
+
+
+def test_equal_x_and_d_project_to_exact_zero_cross_channel(monkeypatch, kplus_dlr):
+    dlr = kplus_dlr
+    local = BLocDyn(_two_orbital_crystal(), dlr, projector=None)
+    raw = np.zeros((2, 2, 1, 1, len(dlr.nu)), dtype=complex)
+    raw[0, 0, 0, 0] = -0.4 / (1.0 + dlr.nu**2)
+    raw[1, 1, 0, 0] = -0.7 / (0.5 + dlr.nu**2)
+    original_moment = local.Moment
+    original_project = CausalBosonProjector.project
+    projected = []
+
+    def moment(samples, **kwargs):
+        coefficients, high, sigma = original_moment(samples, **kwargs)
+        if samples is raw:
+            # Force the non-structural path without changing the raw cross channel.
+            coefficients[0, 1, 0, 0, 1] = coefficients[1, 0, 0, 0, 1] = 1e-20
+        return coefficients, high, sigma
+
+    def project(self, target, **kwargs):
+        value = original_project(self, target, **kwargs)
+        projected.append(value.copy())
+        return value
+
+    monkeypatch.setattr(local, "Moment", moment)
+    monkeypatch.setattr(CausalBosonProjector, "project", project)
+    out = local.CausalProjection(raw, oddzero=True, highzero=True)
+
+    assert len(projected) == 4
+    assert projected[2].tobytes() == projected[3].tobytes()
+    np.testing.assert_array_equal(out[0, 1], 0)
+    np.testing.assert_array_equal(out[1, 0], 0)
+    assert local._projection_cstatic[0, 1, 0, 0] == 0
