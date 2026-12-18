@@ -100,6 +100,7 @@ QAssemble/
         ├── __init__.py         # Package exports and version
         ├── __main__.py         # python -m QAssemble support
         ├── CLI.py              # CLI entry point (qassemble command)
+        ├── migrate_hdf5.py     # qassemble-migrate-hdf5 (legacy HDF5 key renaming)
         ├── Run.py              # Run class (input parsing and execution)
         ├── Crystal.py          # Lattice geometry, k-point grids, index mappings
         ├── CorrelationFunction.py  # Top-level workflow coordinator (TB / HF / GW)
@@ -111,12 +112,13 @@ QAssemble/
         ├── BLatDyn.py          # Dynamic bosonic lattice (polarization, screened W)
         ├── BLocStc.py          # Static bosonic local site
         ├── BPathStc.py         # Static bosonic path
-        ├── BPathDyn.py         # Dynamic bosonic path
         └── utility/
             ├── DLR.py          # Discrete Lehmann Representation transforms
             ├── Dyson.py        # Dyson equation solver
             ├── Fourier.py      # Lattice Fourier transforms
             ├── Common.py       # Shared utilities
             ├── Bare.py         # Bare Green's functions
-            └── Mixing.py       # Mixing parameter control
+            ├── Mixing.py       # Mixing parameter control
+            ├── Embedding.py    # Correlated subspace -> full orbital space
+            └── Projection.py   # Full orbital space -> correlated subspace
 ```

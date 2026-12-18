@@ -25,7 +25,7 @@ QAssemble is intentionally implemented in **pure Python**, meaning:
 - **Coulomb Interactions**:
   - Local: Slater-Kanamori, Slater, Kanamori parameterizations
   - Non-local: Ohno, Ohno-Yukawa, J-threading (JTH)
-- **Input/Output**: `.ini`-based configuration and HDF5 data storage via `h5py`
+- **Input/Output**: declarative `qassemble.in` input file and HDF5 data storage via `h5py`
 - **Crystal Structure**: Lattice vectors, basis positions, k-point grids, spin-orbit coupling (SOC)
 
 ## Dependencies
@@ -97,9 +97,9 @@ All of these names can be imported directly from `QAssemble`.
 
 ### Migrating from 0.1
 
-Version 0.2 adopts the manuscript names as the only supported class names:
+Since version 0.2, the manuscript names are the only supported class names:
 
-| QAssemble 0.1 | QAssemble 0.2 |
+| QAssemble 0.1 | QAssemble ≥ 0.2 |
 |---|---|
 | `NIHamiltonian` | `H0` |
 | `Hamiltonian` | `H` |

@@ -14,7 +14,7 @@ This guide summarises the serial implementation that lives under `src/QAssemble/
 - **HDF5 bookkeeping**
   When an existing `<prefix>.h5` is present, `ReadInput` mirrors the new settings against the stored `/input` group. It aborts if values diverge, forcing the user to pick a new prefix. Fresh runs dump the parsed input objects into the HDF5 tree through `Dict2Hdf5`. Additional helpers `Hdf52Dict`, `CheckInput`, `ChangeInput`, and `CompareDict` manage round-trip serialisation and input validation.
 - **Environment expectations**
-  Ensure dependencies such as `h5py`, `numpy`, and `mpi4py` are available; MPI-specific packages are no-ops in serial mode but must still import cleanly.
+  The runtime dependencies (`numpy`, `scipy`, `h5py`, `pydlr`, ...) are installed by `pip install QAssemble`; the serial implementation does not require MPI or `mpi4py`.
 
 ## Core Entry Points
 - `src/QAssemble/CorrelationFunction.py`
