@@ -1,0 +1,49 @@
+cff-version: 1.2.0
+message: "If you use QAssemble, please cite the article below."
+title: QAssemble
+version: 1.0.2
+license: GPL-3.0-or-later
+repository-code: "https://github.com/QAssemble/qassemble"
+url: "https://www.qassemble.org"
+authors:
+  - family-names: Mo
+    given-names: Seongjun
+  - family-names: Li
+    given-names: Dongming
+  - family-names: Han
+    given-names: Mancheon
+  - family-names: Jönsson
+    given-names: Johan
+  - family-names: Kang
+    given-names: Byungkyun
+  - family-names: Lee
+    given-names: Hoonkyung
+  - family-names: Kotliar
+    given-names: Gabriel
+  - family-names: Choi
+    given-names: Sangkook
+preferred-citation:
+  type: article
+  title: "QAssemble: A pure Python package for quantum many-body theory"
+  authors:
+    - family-names: Mo
+      given-names: Seongjun
+    - family-names: Li
+      given-names: Dongming
+    - family-names: Han
+      given-names: Mancheon
+    - family-names: Jönsson
+      given-names: Johan
+    - family-names: Kang
+      given-names: Byungkyun
+    - family-names: Lee
+      given-names: Hoonkyung
+    - family-names: Kotliar
+      given-names: Gabriel
+    - family-names: Choi
+      given-names: Sangkook
+  journal: Computer Physics Communications
+  volume: 332
+  start: 110524
+  year: 2027
+  doi: 10.1016/j.cpc.2026.110524

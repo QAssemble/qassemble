@@ -58,6 +58,28 @@ pip install -e ".[test]"
 
 After installation, the `qassemble` command will be available in your terminal.
 
+## Citation
+
+If you use QAssemble in your research, please cite:
+
+> S. Mo, D. Li, M. Han, J. Jönsson, B. Kang, H. Lee, G. Kotliar, and S. Choi,
+> "QAssemble: A pure Python package for quantum many-body theory,"
+> *Comput. Phys. Commun.* **332**, 110524 (2027).
+> [doi:10.1016/j.cpc.2026.110524](https://doi.org/10.1016/j.cpc.2026.110524)
+
+```bibtex
+@article{Mo2027QAssemble,
+  title   = {{QAssemble}: A pure Python package for quantum many-body theory},
+  author  = {Mo, Seongjun and Li, Dongming and Han, Mancheon and J{\"o}nsson, Johan and
+             Kang, Byungkyun and Lee, Hoonkyung and Kotliar, Gabriel and Choi, Sangkook},
+  journal = {Computer Physics Communications},
+  volume  = {332},
+  pages   = {110524},
+  year    = {2027},
+  doi     = {10.1016/j.cpc.2026.110524}
+}
+```
+
 ## Public Class API
 
 The public many-body class hierarchy follows the names used in the QAssemble
