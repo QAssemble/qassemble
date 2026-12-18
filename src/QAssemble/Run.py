@@ -501,8 +501,7 @@ class Run:
         method = requested.get("Method")
         restarting = requested.get("Mode") in ("Auto", "Restart")
         mix_restart = method in ("dmft", "edmft", "gw+edmft") and restarting
-        local_restart = mix_restart and method != "gw+edmft"
-        if local_restart:
+        if mix_restart:
             saved = d1.get("Control", {})
             if saved.get("Method") != method:
                 return [0]
@@ -521,7 +520,7 @@ class Run:
                     key == "Control" and key2 in ("CTQMCMPIRanks", "MeasureMPIRanks")
                 ):
                     continue
-                elif local_restart and key == "Control" and key2 == "NSCF":
+                elif mix_restart and key == "Control" and key2 == "NSCF":
                     continue
                 elif mix_restart and key == "Control" and key2 in _SPLIT_MIX_KEYS:
                     # ReadInput already compared the effective ratios.

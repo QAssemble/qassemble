@@ -279,14 +279,14 @@ def test_restart_rejects_missing_or_wrong_hartree_scheme_before_mutation(
 
 @pytest.mark.parametrize("method", ["dmft", "edmft", "gw+edmft", "hf"])
 @pytest.mark.parametrize("mode", ["FromScratch", "Restart", "Auto"])
-def test_nscf_extension_is_scoped_to_dmft_edmft_resume(method, mode):
+def test_nscf_extension_is_scoped_to_local_and_gwedmft_resume(method, mode):
     run = object.__new__(Run)
     saved = {"Control": {"Method": method, "Mode": "FromScratch", "NSCF": 4, "Mix": 0.3}}
 
     def current(nscf, mix=0.3):
         return {"Control": {"Method": method, "Mode": mode, "NSCF": nscf, "Mix": mix}}
 
-    allowed = method in {"dmft", "edmft"} and mode in {"Restart", "Auto"}
+    allowed = method in {"dmft", "edmft", "gw+edmft"} and mode in {"Restart", "Auto"}
     assert run.CheckInput(saved, current(5)) is allowed
     assert not run.CheckInput(saved, current(3))
     assert run.CheckInput(saved, current(4))
