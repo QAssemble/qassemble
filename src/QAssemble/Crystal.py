@@ -979,7 +979,8 @@ class Crystal(object):
         mapping = []
         
         for i, pt in enumerate(self.kpoint):
-            diff = np.linalg.norm(kpoint_temp - pt, axis = 1)
+            delta = kpoint_temp - pt
+            diff = np.linalg.norm(delta - np.rint(delta), axis=1)
             idx = np.argmin(diff)
             mapping.append(idx)
 
