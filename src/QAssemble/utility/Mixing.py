@@ -112,7 +112,9 @@ class Mixing:
 
         c = C_inv.sum(axis=1)
         c_sum = c.sum()
-        if abs(c_sum) < 1.0e-14:
+        # Compare with the coefficient scale: changing residual units
+        # scales every entry of C_inv by the same factor.
+        if not np.isfinite(c_sum) or abs(c_sum) <= 1.0e-14 * np.abs(c).sum():
             return self._linear(mix, Fnew, Fold)
         c /= c_sum
 
