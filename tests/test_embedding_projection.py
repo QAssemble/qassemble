@@ -121,3 +121,26 @@ def test_shape_mismatch_raises():
     bad_norbc_projector = _random_complex(rng, (NORB, NORBC + 1, NS))
     with pytest.raises(ValueError):
         Embedding.FLocStc(ffc, bad_norbc_projector)
+
+
+def test_projection_blocstc_uses_distinct_projectors_for_both_blocks():
+    left = np.array([[1, 1j], [0, 1], [1 - 1j, 2]], dtype=complex)
+    right = np.array([[1j, 1], [1 + 1j, 0], [2, -1]], dtype=complex)
+    projector = np.stack((left, right), axis=2)
+    values = np.empty((3, 3, 2, 2), dtype=complex)
+    for a, b, s, t in np.ndindex(values.shape):
+        values[a, b, s, t] = (1 + 2 * a + b + 3 * s - t) + 1j * (a - 2 * b + 2 * s + 3 * t)
+
+    expected = np.empty((2, 2, 2, 2), dtype=complex)
+    for c, d, s, t in np.ndindex(expected.shape):
+        expected[c, d, s, t] = sum(
+            complex(projector[a, c, s]).conjugate()
+            * complex(values[a, b, s, t])
+            * complex(projector[b, d, t])
+            for a in range(3)
+            for b in range(3)
+        )
+
+    actual = Projection.BLocStc(values, projector)
+    assert actual.shape == expected.shape
+    np.testing.assert_array_equal(actual, expected)
