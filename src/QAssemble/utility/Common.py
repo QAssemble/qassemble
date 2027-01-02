@@ -71,11 +71,10 @@ def Indexing(ntot, ndivision, divisionarray, flag, n1, n2):
 
     if flag == 1:
         n1 = n2[0]
+        tempcnt = 1
         for ii in range(1, ndivision):
-            tempcnt = 1
-            for jj in range(ii):
-                tempcnt *= divisionarray[jj]
-            n1 += (n2[ii] ) * tempcnt
+            tempcnt *= divisionarray[ii - 1]
+            n1 += n2[ii] * tempcnt
     else:
         n2_array = [0] * ndivision
         tempcnt = n1
